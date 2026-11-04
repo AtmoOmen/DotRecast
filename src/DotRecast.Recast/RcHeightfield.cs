@@ -42,13 +42,14 @@ public class RcHeightfield
 
     public RcHeightfield
     (
-        int     width,
-        int     height,
-        RcVec3f bmin,
-        RcVec3f bmax,
-        float   cs,
-        float   ch,
-        int     borderSize
+        int        width,
+        int        height,
+        RcVec3f    bmin,
+        RcVec3f    bmax,
+        float      cs,
+        float      ch,
+        int        borderSize,
+        RcSpanPool spanPool = null
     )
     {
         this.width      = width;
@@ -59,7 +60,7 @@ public class RcHeightfield
         this.ch         = ch;
         this.borderSize = borderSize;
         spans           = new uint[width * height];
-        spanPool        = new RcSpanPool();
+        this.spanPool   = spanPool ?? new RcSpanPool();
     }
 
     public ref RcSpan Span

@@ -18,9 +18,10 @@ freely, subject to the following restrictions:
 */
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace DotRecast.Core;
@@ -40,14 +41,8 @@ namespace DotRecast.Core;
 /// @ingroup recast
 public class RcContext
 {
-    private readonly ThreadLocal<Dictionary<string, RcAtomicLong>> _timerStart;
-    private readonly ConcurrentDictionary<string, RcAtomicLong>    _timerAccum;
-
-    public RcContext()
-    {
-        _timerStart = new ThreadLocal<Dictionary<string, RcAtomicLong>>(() => new Dictionary<string, RcAtomicLong>());
-        _timerAccum = new ConcurrentDictionary<string, RcAtomicLong>();
-    }
+    private readonly TextWriter                                                  output = Console.Out;
+    private readonly ThreadLocal<Dictionary<string, (long Start, long Elapsed)>> timers = new(() => new(), true);
 
     public RcScopedTimer ScopedTimer
     (
@@ -58,39 +53,54 @@ public class RcContext
     public void StartTimer
     (
         RcTimerLabel label
-    ) =>
-        _timerStart.Value[label.Name] = new RcAtomicLong(RcFrequency.Ticks);
+    )
+    {
+        ref var timer = ref CollectionsMarshal.GetValueRefOrAddDefault(timers.Value!, label.Name, out _);
+        timer.Start = RcFrequency.Ticks;
+    }
 
 
     public void StopTimer
     (
         RcTimerLabel label
-    ) =>
-        _timerAccum
-            .GetOrAdd(label.Name, _ => new RcAtomicLong(0))
-            .AddAndGet(RcFrequency.Ticks - _timerStart.Value?[label.Name].Read() ?? 0);
+    )
+    {
+        ref var timer = ref CollectionsMarshal.GetValueRefOrNullRef(timers.Value!, label.Name);
+        timer.Elapsed += RcFrequency.Ticks - timer.Start;
+    }
 
     public void Warn
     (
         string message
     ) =>
-        Console.WriteLine(message);
+        output.WriteLine(message);
 
     public void Log
     (
         RcLogCategory logLevel,
         string        message
     ) =>
-        Console.WriteLine(message);
+        output.WriteLine(message);
 
-    public List<RcTelemetryTick> ToList() =>
-        _timerAccum
-            .Select(x => new RcTelemetryTick(x.Key, x.Value.Read()))
-            .ToList();
+    public List<RcTelemetryTick> ToList()
+    {
+        Dictionary<string, long> totals = new();
+
+        foreach (var threadTimers in timers.Values)
+        {
+            foreach (var (name, timer) in threadTimers)
+            {
+                ref var total = ref CollectionsMarshal.GetValueRefOrAddDefault(totals, name, out _);
+                total += timer.Elapsed;
+            }
+        }
+
+        return [.. totals.Select(timer => new RcTelemetryTick(timer.Key, timer.Value))];
+    }
 
     public void ResetTimers()
     {
-        _timerStart.Value?.Clear();
-        _timerAccum.Clear();
+        foreach (var threadTimers in timers.Values)
+            threadTimers.Clear();
     }
 }

@@ -37,6 +37,12 @@ public class RcSpanPool
         uint index
     ) => ref storage[index];
 
+    public void Reset()
+    {
+        firstUnalloc    = 1;
+        storage[0].next = firstUnalloc;
+    }
+
     public uint Alloc()
     {
         var index = storage[0].next;
@@ -55,7 +61,8 @@ public class RcSpanPool
             Array.Copy(oldStorage, storage, oldStorage.Length);
         }
 
-        storage[0].next = ++firstUnalloc;
+        storage[0].next     = ++firstUnalloc;
+        storage[index].next = 0;
         return index;
     }
 

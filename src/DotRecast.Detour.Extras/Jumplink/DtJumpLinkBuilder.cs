@@ -9,14 +9,14 @@ namespace DotRecast.Detour.Extras.Jumplink;
 
 public class DtJumpLinkBuilder
 {
-    private readonly DtEdgeExtractor      edgeExtractor      = new();
-    private readonly DtEdgeSamplerFactory edgeSamplerFactory = new();
-    private readonly DtNavMeshGroundSampler groundSampler    = new();
-    private readonly DtTrajectorySampler  trajectorySampler  = new();
-    private readonly DtJumpSegmentBuilder jumpSegmentBuilder = new();
+    private readonly DtEdgeExtractor        edgeExtractor      = new();
+    private readonly DtEdgeSamplerFactory   edgeSamplerFactory = new();
+    private readonly DtNavMeshGroundSampler groundSampler      = new();
+    private readonly DtTrajectorySampler    trajectorySampler  = new();
+    private readonly DtJumpSegmentBuilder   jumpSegmentBuilder = new();
 
-    private readonly List<DtJumpEdge[]>     edges;
-    private readonly IList<RcBuilderResult> results;
+    private readonly List<DtJumpEdge[]>                                                                                           edges;
+    private readonly IList<RcBuilderResult>                                                                                       results;
     private readonly Dictionary<(RcBuilderResult Result, float AgentRadius, float AgentHeight, float AgentClimb), DtNavMeshQuery> groundQueries = [];
 
     public DtJumpLinkBuilder
@@ -25,7 +25,7 @@ public class DtJumpLinkBuilder
     )
     {
         this.results = results;
-        edges        = results.Select(r => edgeExtractor.ExtractEdges(r.Mesh)).ToList();
+        edges        = [.. results.Select(r => edgeExtractor.ExtractEdges(r.Mesh))];
     }
 
     public List<DtJumpLink> Build
@@ -54,7 +54,7 @@ public class DtJumpLinkBuilder
         DtJumpEdge              edge
     )
     {
-        var es = edgeSamplerFactory.Get(acfg, type, edge);
+        var es           = edgeSamplerFactory.Get(acfg, type, edge);
         var navMeshQuery = GetGroundQuery(acfg, result);
         if (navMeshQuery == null)
             return [];
@@ -72,9 +72,10 @@ public class DtJumpLinkBuilder
     )
     {
         var key = (result, acfg.agentRadius, acfg.agentHeight, acfg.agentClimb);
+
         if (!groundQueries.TryGetValue(key, out var navMeshQuery))
         {
-            navMeshQuery = groundSampler.CreateQuery(result, acfg.agentRadius, acfg.agentHeight, acfg.agentClimb);
+            navMeshQuery       = DtNavMeshGroundSampler.CreateQuery(result, acfg.agentRadius, acfg.agentHeight, acfg.agentClimb);
             groundQueries[key] = navMeshQuery;
         }
 
@@ -82,7 +83,7 @@ public class DtJumpLinkBuilder
     }
 
 
-    private List<DtJumpLink> BuildJumpLinks
+    private static List<DtJumpLink> BuildJumpLinks
     (
         DtJumpLinkBuilderConfig acfg,
         DtEdgeSampler           es,

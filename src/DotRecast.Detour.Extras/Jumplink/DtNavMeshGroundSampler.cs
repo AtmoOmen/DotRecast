@@ -30,7 +30,7 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
         SampleGround(acfg, es, (pt, heightRange, out height) => GetNavMeshHeight(navMeshQuery, pt, acfg.cellSize, heightRange, out height));
     }
 
-    public DtNavMeshQuery CreateQuery
+    public static DtNavMeshQuery CreateQuery
     (
         RcBuilderResult r,
         float           agentRadius,
@@ -38,37 +38,43 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
         float           agentClimb
     )
     {
-        var option = new DtNavMeshCreateParams();
-        option.verts            = r.Mesh.verts;
-        option.vertCount        = r.Mesh.nverts;
-        option.polys            = r.Mesh.polys;
-        option.polyAreas        = r.Mesh.areas;
-        option.polyFlags        = r.Mesh.flags;
-        option.polyCount        = r.Mesh.npolys;
-        option.nvp              = r.Mesh.nvp;
-        option.detailMeshes     = r.MeshDetail.meshes;
-        option.detailVerts      = r.MeshDetail.verts;
-        option.detailVertsCount = r.MeshDetail.nverts;
-        option.detailTris       = r.MeshDetail.tris;
-        option.detailTriCount   = r.MeshDetail.ntris;
-        option.walkableRadius   = agentRadius;
-        option.walkableHeight   = agentHeight;
-        option.walkableClimb    = agentClimb;
-        option.bmin             = r.Mesh.bmin;
-        option.bmax             = r.Mesh.bmax;
-        option.cs               = r.Mesh.cs;
-        option.ch               = r.Mesh.ch;
-        option.buildBvTree      = true;
+        var option = new DtNavMeshCreateParams
+        {
+            verts          = r.Mesh.verts,
+            vertCount      = r.Mesh.nverts,
+            polys          = r.Mesh.polys,
+            polyAreas      = r.Mesh.areas,
+            polyFlags      = r.Mesh.flags,
+            polyCount      = r.Mesh.npolys,
+            nvp            = r.Mesh.nvp,
+            walkableRadius = agentRadius,
+            walkableHeight = agentHeight,
+            walkableClimb  = agentClimb,
+            bmin           = r.Mesh.bmin,
+            bmax           = r.Mesh.bmax,
+            cs             = r.Mesh.cs,
+            ch             = r.Mesh.ch,
+            buildBvTree    = true
+        };
+
+        if (r.MeshDetail != null)
+        {
+            option.detailMeshes     = r.MeshDetail.meshes;
+            option.detailVerts      = r.MeshDetail.verts;
+            option.detailVertsCount = r.MeshDetail.nverts;
+            option.detailTris       = r.MeshDetail.tris;
+            option.detailTriCount   = r.MeshDetail.ntris;
+        }
+
         var mesh   = new DtNavMesh();
         var status = mesh.Init(DtNavMeshBuilder.CreateNavMeshData(option), option.nvp, 0);
-        if (status.Failed())
-            return null;
-
-        return new DtNavMeshQuery(mesh);
+        return status.Failed() ?
+                   null :
+                   new DtNavMeshQuery(mesh);
     }
 
 
-    private bool GetNavMeshHeight
+    private static bool GetNavMeshHeight
     (
         DtNavMeshQuery navMeshQuery,
         RcVec3f        pt,
@@ -83,6 +89,19 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
         var maxHeight   = pt.Y + heightRange;
         var found       = new RcAtomicBoolean();
         var minHeight   = new RcAtomicFloat(pt.Y);
+
+        var query = new DtCallbackPolyQuery(UpdateMinHeight);
+
+        navMeshQuery.QueryPolygons(pt, halfExtents, DtQueryNoOpFilter.Shared, query);
+
+        if (found.Get())
+        {
+            height = minHeight.Get();
+            return true;
+        }
+
+        height = pt.Y;
+        return false;
 
         void UpdateMinHeight
         (
@@ -102,18 +121,5 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
                 }
             }
         }
-
-        var query = new DtCallbackPolyQuery(UpdateMinHeight);
-
-        navMeshQuery.QueryPolygons(pt, halfExtents, DtQueryNoOpFilter.Shared, query);
-
-        if (found.Get())
-        {
-            height = minHeight.Get();
-            return true;
-        }
-
-        height = pt.Y;
-        return false;
     }
 }
