@@ -18,23 +18,34 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
+using System;
+using System.Runtime.CompilerServices;
+
 namespace DotRecast.Detour;
 
 /// Defines a polygon within a dtMeshTile object.
 /// @ingroup detour
-public class DtPoly
+public struct DtPoly
 {
-    public readonly int index;
+    public const int MAX_VERTS = 6;
+
+    [InlineArray(MAX_VERTS)]
+    public struct IndexArray
+    {
+        private ushort element0;
+    }
+
+    public int index;
 
     /// Index to first link in linked list. (Or #DT_NULL_LINK if there is no link.)
     public int firstLink;
 
     /// The indices of the polygon's vertices.
     /// The actual vertices are located in dtMeshTile::verts.
-    public readonly int[] verts;
+    public IndexArray verts;
 
     /// Packed data representing neighbor polygons references and flags for each edge.
-    public readonly int[] neis;
+    public IndexArray neis;
 
     /// The user defined polygon flags.
     public int flags;
@@ -52,9 +63,16 @@ public class DtPoly
         int maxVertsPerPoly
     )
     {
-        this.index = index;
-        verts      = new int[maxVertsPerPoly];
-        neis       = new int[maxVertsPerPoly];
+        if (maxVertsPerPoly > MAX_VERTS)
+            throw new ArgumentOutOfRangeException(nameof(maxVertsPerPoly), maxVertsPerPoly, $"每多边形最大顶点数不能超过 {MAX_VERTS}");
+
+        this.index  = index;
+        firstLink   = 0;
+        verts       = default;
+        neis        = default;
+        flags       = 0;
+        vertCount   = 0;
+        areaAndtype = 0;
     }
 
     /// Sets the user defined area id. [Limit:
@@ -74,10 +92,10 @@ public class DtPoly
         areaAndtype = (areaAndtype & 0x3f) | (t << 6);
 
     /// Gets the user defined area id.
-    public int GetArea() =>
+    public readonly int GetArea() =>
         areaAndtype & 0x3f;
 
     /// Gets the polygon type. (See: #dtPolyTypes)
-    public int GetPolyType() =>
+    public readonly int GetPolyType() =>
         areaAndtype >> 6;
 }

@@ -18,16 +18,23 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
+using System.Runtime.CompilerServices;
 using DotRecast.Core.Numerics;
 
 namespace DotRecast.Detour;
 
 /// Defines an navigation mesh off-mesh connection within a dtMeshTile object.
 /// An off-mesh connection is a user defined traversable connection made up to two vertices.
-public class DtOffMeshConnection
+public struct DtOffMeshConnection
 {
+    [InlineArray(2)]
+    public struct PosArray
+    {
+        private RcVec3f element0;
+    }
+
     /// The endpoints of the connection. [(ax, ay, az, bx, by, bz)]
-    public RcVec3f[] pos = new RcVec3f[2];
+    public PosArray pos;
 
     /// The radius of the endpoints. [Limit: >= 0]
     public float rad;

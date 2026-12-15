@@ -112,7 +112,7 @@ public class DtNavMeshQuery
             return DtStatus.DT_FAILURE;
 
         // Randomly pick one polygon weighted by polygon area.
-        DtPoly poly    = null;
+        DtPoly poly    = default;
         long   polyRef = 0;
         var    @base   = m_nav.GetPolyRefBase(tile);
 
@@ -152,7 +152,7 @@ public class DtNavMeshQuery
             }
         }
 
-        if (poly == null)
+        if (polyRef == 0)
             return DtStatus.DT_FAILURE;
 
         // Randomly pick point on polygon.
@@ -276,7 +276,7 @@ public class DtNavMeshQuery
         var radiusSqr = maxRadius * maxRadius;
         var areaSum   = 0.0f;
 
-        DtPoly randomPoly          = null;
+        DtPoly randomPoly          = default;
         long   randomPolyRef       = 0;
         var    randomPolyVerts     = new RcFixedArray256<float>();
         var    randomPolyVertCount = 0;
@@ -409,7 +409,7 @@ public class DtNavMeshQuery
             }
         }
 
-        if (randomPoly == null)
+        if (randomPolyRef == 0)
             return DtStatus.DT_FAILURE;
 
         // Randomly pick point on polygon.
@@ -945,7 +945,7 @@ public class DtNavMeshQuery
             // Get parent poly and tile.
             long       parentRef  = 0;
             DtMeshTile parentTile = null;
-            DtPoly     parentPoly = null;
+            DtPoly     parentPoly = default;
             DtNode     parentNode = null;
 
             if (bestNode.pidx != 0)
@@ -1071,7 +1071,7 @@ public class DtNavMeshQuery
                         neighbourPoly,
                         0,
                         null,
-                        null
+                        default
                     );
 
                     cost = foundShortCut ?
@@ -1325,7 +1325,7 @@ public class DtNavMeshQuery
             // Get parent and grand parent poly and tile.
             long       parentRef  = 0, grandpaRef = 0;
             DtMeshTile parentTile = null;
-            DtPoly     parentPoly = null;
+            DtPoly     parentPoly = default;
             DtNode     parentNode = null;
 
             if (bestNode.pidx != 0)
@@ -1458,7 +1458,7 @@ public class DtNavMeshQuery
                         neighbourPoly,
                         0,
                         null,
-                        null
+                        default
                     );
 
                     cost      = cost + endCost;
@@ -2382,7 +2382,8 @@ public class DtNavMeshQuery
         dbg($"portal {from:X} -> {to:X}");
 
         // Find the link that points to the 'to' polygon.
-        DtLink link = null;
+        DtLink link      = default;
+        var    foundLink = false;
 
         for (var i = fromPoly.firstLink; i != DT_NULL_LINK; i = fromTile.links[i].next)
         {
@@ -2390,12 +2391,13 @@ public class DtNavMeshQuery
 
             if (fromTile.links[i].refs == to)
             {
-                link = fromTile.links[i];
+                link      = fromTile.links[i];
+                foundLink = true;
                 break;
             }
         }
 
-        if (link == null)
+        if (!foundLink)
         {
             dbg($"no link from {from:X} to {to:X}");
             return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
@@ -3029,7 +3031,7 @@ public class DtNavMeshQuery
             // Get parent poly and tile.
             long       parentRef  = 0;
             DtMeshTile parentTile = null;
-            DtPoly     parentPoly = null;
+            DtPoly     parentPoly = default;
             if (bestNode.pidx != 0)
                 parentRef = m_nodePool.GetNodeAtIdx(bestNode.pidx).id;
 
@@ -3226,7 +3228,7 @@ public class DtNavMeshQuery
             // Get parent poly and tile.
             long       parentRef  = 0;
             DtMeshTile parentTile = null;
-            DtPoly     parentPoly = null;
+            DtPoly     parentPoly = default;
             if (bestNode.pidx != 0)
                 parentRef = m_nodePool.GetNodeAtIdx(bestNode.pidx).id;
 

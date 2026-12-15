@@ -46,7 +46,7 @@ public class DtGraphMeshData
         return polyCount;
     }
 
-    public DtPoly GetNode
+    public DtPoly? GetNode
     (
         int node
     )

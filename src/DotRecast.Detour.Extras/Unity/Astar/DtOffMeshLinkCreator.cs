@@ -45,18 +45,16 @@ public class DtOffMeshLinkCreator
                     startTile.polys = RcArrays.CopyOf(startTile.polys, startTile.polys.Length + 1);
                     var poly = startTile.header.polyCount;
                     startTile.polys[poly]          = new DtPoly(poly, 2);
-                    startTile.polys[poly].verts[0] = startTile.header.vertCount;
-                    startTile.polys[poly].verts[1] = startTile.header.vertCount + 1;
+                    startTile.polys[poly].verts[0] = (ushort)startTile.header.vertCount;
+                    startTile.polys[poly].verts[1] = (ushort)(startTile.header.vertCount + 1);
                     startTile.polys[poly].SetPolyType(DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION);
                     startTile.verts = RcArrays.CopyOf(startTile.verts, startTile.verts.Length + 6);
                     startTile.header.polyCount++;
                     startTile.header.vertCount += 2;
                     var connection = new DtOffMeshConnection();
-                    connection.poly = poly;
-                    connection.pos =
-                    [
-                        l.clamped1, l.clamped2
-                    ];
+                    connection.poly   = poly;
+                    connection.pos[0] = l.clamped1;
+                    connection.pos[1] = l.clamped2;
                     connection.rad = 0.1f;
                     connection.side = startTile == endTile ?
                                           0xFF :

@@ -174,11 +174,11 @@ public class DtMeshDataReader
             if (header.version < DT_NAVMESH_VERSION_RECAST4J_NO_POLY_FIRSTLINK)
                 buf.GetInt(); // polys[i].firstLink
 
-            for (var j = 0; j < polys[i].verts.Length; j++)
-                polys[i].verts[j] = buf.GetShort() & 0xFFFF;
+            for (var j = 0; j < maxVertPerPoly; j++)
+                polys[i].verts[j] = (ushort)(buf.GetShort() & 0xFFFF);
 
-            for (var j = 0; j < polys[i].neis.Length; j++)
-                polys[i].neis[j] = buf.GetShort() & 0xFFFF;
+            for (var j = 0; j < maxVertPerPoly; j++)
+                polys[i].neis[j] = (ushort)(buf.GetShort() & 0xFFFF);
 
             polys[i].flags       = buf.GetShort() & 0xFFFF;
             polys[i].vertCount   = buf.Get()      & 0xFF;
@@ -211,15 +211,15 @@ public class DtMeshDataReader
         return polys;
     }
 
-    private int[] ReadDTris
+    private byte[] ReadDTris
     (
         RcByteBuffer buf,
         DtMeshHeader header
     )
     {
-        var tris = new int[4 * header.detailTriCount];
+        var tris = new byte[4 * header.detailTriCount];
         for (var i = 0; i < tris.Length; i++)
-            tris[i] = buf.Get() & 0xFF;
+            tris[i] = (byte)(buf.Get() & 0xFF);
 
         return tris;
     }

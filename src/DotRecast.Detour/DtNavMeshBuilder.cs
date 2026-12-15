@@ -101,8 +101,8 @@ public static class DtNavMeshBuilder
         var inum = imax - imin;
         var icur = curNode;
 
-        var node = new DtBVNode();
-        nodes[curNode++] = node;
+        nodes[curNode++] = default;
+        ref var node = ref nodes[icur];
 
         if (inum == 1)
         {
@@ -464,7 +464,7 @@ public static class DtNavMeshBuilder
         var navPolys    = new DtPoly[totPolyCount];
         var navDMeshes  = new DtPolyDetail[option.polyCount];
         var navDVerts   = new float[3 * uniqueDetailVertCount];
-        var navDTris    = new int[4   * detailTriCount];
+        var navDTris    = new byte[4  * detailTriCount];
         var navBvtree   = new DtBVNode[bvTreeSize];
         var offMeshCons = new DtOffMeshConnection[storedOffMeshConCount];
 
@@ -524,8 +524,8 @@ public static class DtNavMeshBuilder
 
         for (var i = 0; i < option.polyCount; ++i)
         {
-            var p = new DtPoly(i, nvp);
-            navPolys[i] = p;
+            navPolys[i] = new DtPoly(i, nvp);
+            ref var p = ref navPolys[i];
             p.vertCount = 0;
             p.flags     = option.polyFlags[i];
             p.SetArea(option.polyAreas[i]);
@@ -535,7 +535,7 @@ public static class DtNavMeshBuilder
             {
                 if (option.polys[src + j] == MESH_NULL_IDX)
                     break;
-                p.verts[j] = option.polys[src + j];
+                p.verts[j] = (ushort)option.polys[src + j];
 
                 if ((option.polys[src + nvp + j] & 0x8000) != 0)
                 {
@@ -544,18 +544,18 @@ public static class DtNavMeshBuilder
                     if (dir == 0xf) // Border
                         p.neis[j] = 0;
                     else if (dir == 0) // Portal x-
-                        p.neis[j] = DT_EXT_LINK | 4;
+                        p.neis[j] = (ushort)(DT_EXT_LINK | 4);
                     else if (dir == 1) // Portal z+
-                        p.neis[j] = DT_EXT_LINK | 2;
+                        p.neis[j] = (ushort)(DT_EXT_LINK | 2);
                     else if (dir == 2) // Portal x+
-                        p.neis[j] = DT_EXT_LINK | 0;
+                        p.neis[j] = (ushort)(DT_EXT_LINK | 0);
                     else if (dir == 3) // Portal z-
-                        p.neis[j] = DT_EXT_LINK | 6;
+                        p.neis[j] = (ushort)(DT_EXT_LINK | 6);
                 }
                 else
                 {
                     // Normal connection
-                    p.neis[j] = option.polys[src + nvp + j] + 1;
+                    p.neis[j] = (ushort)(option.polys[src + nvp + j] + 1);
                 }
 
                 p.vertCount++;
@@ -571,12 +571,12 @@ public static class DtNavMeshBuilder
             // Only store connections which start from this tile.
             if (offMeshConClass[(i * 2) + 0] == 0xff)
             {
-                var p = new DtPoly(offMeshPolyBase + n, nvp);
-                navPolys[offMeshPolyBase + n] = p;
-                p.vertCount                   = 2;
-                p.verts[0]                    = offMeshVertsBase + (n * 2);
-                p.verts[1]                    = offMeshVertsBase + (n * 2) + 1;
-                p.flags                       = option.offMeshConFlags[i];
+                navPolys[offMeshPolyBase + n] = new DtPoly(offMeshPolyBase + n, nvp);
+                ref var p = ref navPolys[offMeshPolyBase + n];
+                p.vertCount = 2;
+                p.verts[0]  = (ushort)(offMeshVertsBase + (n * 2));
+                p.verts[1]  = (ushort)(offMeshVertsBase + (n * 2) + 1);
+                p.flags     = option.offMeshConFlags[i];
                 p.SetArea(option.offMeshConAreas[i]);
                 p.SetPolyType(DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION);
                 n++;
@@ -612,7 +612,9 @@ public static class DtNavMeshBuilder
             }
 
             // Store triangles.
-            RcArrays.Copy(option.detailTris, 0, navDTris, 0, 4 * option.detailTriCount);
+            var triLen = 4 * option.detailTriCount;
+            for (var i = 0; i < triLen; ++i)
+                navDTris[i] = (byte)option.detailTris[i];
         }
         else
         {
@@ -633,8 +635,8 @@ public static class DtNavMeshBuilder
                 {
                     var t = tbase * 4;
                     navDTris[t + 0] = 0;
-                    navDTris[t + 1] = j - 1;
-                    navDTris[t + 2] = j;
+                    navDTris[t + 1] = (byte)(j - 1);
+                    navDTris[t + 2] = (byte)j;
                     // Bit for each edge that belongs to poly boundary.
                     navDTris[t + 3] = 1 << 2;
                     if (j == 2)
@@ -661,9 +663,9 @@ public static class DtNavMeshBuilder
             // Only store connections which start from this tile.
             if (offMeshConClass[(i * 2) + 0] == 0xff)
             {
-                var con = new DtOffMeshConnection();
-                offMeshCons[n] = con;
-                con.poly       = offMeshPolyBase + n;
+                offMeshCons[n] = default;
+                ref var con = ref offMeshCons[n];
+                con.poly = offMeshPolyBase + n;
                 // Copy connection end-points.
                 var endPts = i * 2 * 3;
                 for (var j = 0; j < 2; ++j)

@@ -75,7 +75,7 @@ public class DtGraphMeshDataReader : DtZipBinaryReader
             var nodes       = new DtPoly[nodeCount];
             var detailNodes = new DtPolyDetail[nodeCount];
             var detailVerts = Array.Empty<float>();
-            var detailTris  = new int[4 * nodeCount];
+            var detailTris  = new byte[4 * nodeCount];
             var vertMask    = GetVertMask(vertsCount);
             var ymin        = float.PositiveInfinity;
             var ymax        = float.NegativeInfinity;
@@ -87,9 +87,9 @@ public class DtGraphMeshDataReader : DtZipBinaryReader
                 // XXX: What can we do with the penalty?
                 var penalty = buffer.GetInt();
                 nodes[i].flags    = buffer.GetInt();
-                nodes[i].verts[0] = buffer.GetInt() & vertMask;
-                nodes[i].verts[1] = buffer.GetInt() & vertMask;
-                nodes[i].verts[2] = buffer.GetInt() & vertMask;
+                nodes[i].verts[0] = (ushort)(buffer.GetInt() & vertMask);
+                nodes[i].verts[1] = (ushort)(buffer.GetInt() & vertMask);
+                nodes[i].verts[2] = (ushort)(buffer.GetInt() & vertMask);
                 ymin              = Math.Min(ymin, verts[(nodes[i].verts[0] * 3) + 1]);
                 ymin              = Math.Min(ymin, verts[(nodes[i].verts[1] * 3) + 1]);
                 ymin              = Math.Min(ymin, verts[(nodes[i].verts[2] * 3) + 1]);

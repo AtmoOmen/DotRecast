@@ -38,18 +38,23 @@ public class DtLinkBuilder
         {
             var nodeConnections = connections[n];
             var tile            = graphData.GetTile(n);
-            var node            = graphData.GetNode(n);
+            var nodeOpt         = graphData.GetNode(n);
+            if (!nodeOpt.HasValue)
+                continue;
+
+            ref var node = ref tile.polys[nodeOpt.Value.index];
 
             foreach (var connection in nodeConnections)
             {
                 var neighbourTile = graphData.GetTile(connection - nodeOffset);
 
                 if (neighbourTile != tile)
-                    BuildExternalLink(tile, node, neighbourTile);
+                    BuildExternalLink(tile, ref node, neighbourTile);
                 else
                 {
                     var neighbour = graphData.GetNode(connection - nodeOffset);
-                    BuildInternalLink(tile, node, neighbourTile, neighbour);
+                    if (neighbour.HasValue)
+                        BuildInternalLink(tile, ref node, neighbourTile, neighbour.Value);
                 }
             }
         }
@@ -58,14 +63,14 @@ public class DtLinkBuilder
     private void BuildInternalLink
     (
         DtMeshData tile,
-        DtPoly     node,
+        ref DtPoly node,
         DtMeshData neighbourTile,
         DtPoly     neighbour
     )
     {
         var edge = DtPolyUtils.FindEdge(node, neighbour, tile, neighbourTile);
         if (edge >= 0)
-            node.neis[edge] = neighbour.index + 1;
+            node.neis[edge] = (ushort)(neighbour.index + 1);
         else
             throw new ArgumentException();
     }
@@ -74,7 +79,7 @@ public class DtLinkBuilder
     private void BuildExternalLink
     (
         DtMeshData tile,
-        DtPoly     node,
+        ref DtPoly node,
         DtMeshData neighbourTile
     )
     {

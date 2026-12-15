@@ -192,7 +192,7 @@ public class DtNavMesh
     )
     {
         tile = null;
-        poly = null;
+        poly = default;
 
         if (refs == 0)
             return DtStatus.DT_FAILURE;
@@ -471,8 +471,6 @@ public class DtNavMesh
         // Patch header pointers.
         tile.data  = data;
         tile.links = new DtLink[data.header.maxLinkCount];
-        for (var i = 0; i < tile.links.Length; ++i)
-            tile.links[i] = new DtLink();
 
         // If there are no items in the bvtree, reset the tree pointer.
         if (tile.data.bvTree != null && tile.data.bvTree.Length == 0)
@@ -628,7 +626,7 @@ public class DtNavMesh
 
         for (var i = 0; i < tile.data.header.polyCount; ++i)
         {
-            var poly = tile.data.polys[i];
+            ref var poly = ref tile.data.polys[i];
             poly.firstLink = DT_NULL_LINK;
 
             if (poly.GetPolyType() == DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
@@ -642,8 +640,8 @@ public class DtNavMesh
                 if (poly.neis[j] == 0 || (poly.neis[j] & DT_EXT_LINK) != 0)
                     continue;
 
-                var idx  = AllocLink(tile);
-                var link = tile.links[idx];
+                var     idx  = AllocLink(tile);
+                ref var link = ref tile.links[idx];
                 link.refs      = @base | poly.neis[j] - 1;
                 link.edge      = (byte)j;
                 link.side      = 0xff;
@@ -669,8 +667,8 @@ public class DtNavMesh
 
         for (var i = 0; i < tile.data.header.polyCount; ++i)
         {
-            var poly = tile.data.polys[i];
-            var j    = poly.firstLink;
+            ref var poly = ref tile.data.polys[i];
+            var     j    = poly.firstLink;
             var pj   = DT_NULL_LINK;
 
             while (j != DT_NULL_LINK)
@@ -713,7 +711,7 @@ public class DtNavMesh
         // Connect border links.
         for (var i = 0; i < tile.data.header.polyCount; ++i)
         {
-            var poly = tile.data.polys[i];
+            ref var poly = ref tile.data.polys[i];
 
             // Create new links.
             // short m = DT_EXT_LINK | (short)side;
@@ -741,7 +739,7 @@ public class DtNavMesh
 
                     if (idx != DT_NULL_LINK)
                     {
-                        var link = tile.links[idx];
+                        ref var link = ref tile.links[idx];
                         link.refs = connectPoly.refs;
                         link.edge = (byte)j;
                         link.side = (byte)dir;
@@ -809,7 +807,7 @@ public class DtNavMesh
             if (targetCon.side != oppositeSide)
                 continue;
 
-            var targetPoly = target.data.polys[targetCon.poly];
+            ref var targetPoly = ref target.data.polys[targetCon.poly];
             // Skip off-mesh connections which start location could not be
             // connected at all.
             if (targetPoly.firstLink == DT_NULL_LINK)
@@ -840,8 +838,8 @@ public class DtNavMesh
             target.data.verts[(targetPoly.verts[1] * 3) + 2] = nearestPt.Z;
 
             // Link off-mesh connection to target poly.
-            var idx  = AllocLink(target);
-            var link = target.links[idx];
+            var     idx  = AllocLink(target);
+            ref var link = ref target.links[idx];
             link.refs            = refs;
             link.edge            = 1;
             link.side            = (byte)oppositeSide;
@@ -853,18 +851,18 @@ public class DtNavMesh
             // Link target poly to off-mesh connection.
             if ((targetCon.flags & DT_OFFMESH_CON_BIDIR) != 0)
             {
-                var tidx        = AllocLink(tile);
-                var landPolyIdx = DecodePolyIdPoly(refs);
-                var landPoly    = tile.data.polys[landPolyIdx];
-                link      = tile.links[tidx];
-                link.refs = GetPolyRefBase(target) | targetCon.poly;
-                link.edge = 0xff;
-                link.side = (byte)(side == -1 ?
-                                       0xff :
-                                       side);
-                link.bmin          = link.bmax = 0;
+                var     tidx        = AllocLink(tile);
+                var     landPolyIdx = DecodePolyIdPoly(refs);
+                ref var landPoly    = ref tile.data.polys[landPolyIdx];
+                ref var landLink    = ref tile.links[tidx];
+                landLink.refs = GetPolyRefBase(target) | targetCon.poly;
+                landLink.edge = 0xff;
+                landLink.side = (byte)(side == -1 ?
+                                           0xff :
+                                           side);
+                landLink.bmin      = landLink.bmax = 0;
                 // Add to linked list.
-                link.next          = landPoly.firstLink;
+                landLink.next      = landPoly.firstLink;
                 landPoly.firstLink = tidx;
             }
         }
@@ -1000,8 +998,8 @@ public class DtNavMesh
         // Base off-mesh connection start points.
         for (var i = 0; i < tile.data.header.offMeshConCount; ++i)
         {
-            var con  = tile.data.offMeshCons[i];
-            var poly = tile.data.polys[con.poly];
+            var     con  = tile.data.offMeshCons[i];
+            ref var poly = ref tile.data.polys[con.poly];
 
             var ext = new RcVec3f
             {
@@ -1027,8 +1025,8 @@ public class DtNavMesh
             tile.data.verts[(poly.verts[0] * 3) + 2] = nearestPt.Z;
 
             // Link off-mesh connection to start poly (edge 0).
-            var idx  = AllocLink(tile);
-            var link = tile.links[idx];
+            var     idx  = AllocLink(tile);
+            ref var link = ref tile.links[idx];
             link.refs      = refs;
             link.edge      = 0;
             link.side      = 0xff;
@@ -1038,16 +1036,16 @@ public class DtNavMesh
             poly.firstLink = idx;
 
             // Start poly back to off-mesh connection (edge 0xff).
-            var tidx        = AllocLink(tile);
-            var landPolyIdx = DecodePolyIdPoly(refs);
-            var landPoly    = tile.data.polys[landPolyIdx];
-            link               = tile.links[tidx];
-            link.refs          = @base | con.poly;
-            link.edge          = 0xff;
-            link.side          = 0xff;
-            link.bmin          = link.bmax = 0;
+            var     tidx        = AllocLink(tile);
+            var     landPolyIdx = DecodePolyIdPoly(refs);
+            ref var landPoly    = ref tile.data.polys[landPolyIdx];
+            ref var landLink    = ref tile.links[tidx];
+            landLink.refs      = @base | con.poly;
+            landLink.edge      = 0xff;
+            landLink.side      = 0xff;
+            landLink.bmin      = landLink.bmax = 0;
             // Add to linked list.
-            link.next          = landPoly.firstLink;
+            landLink.next      = landPoly.firstLink;
             landPoly.firstLink = tidx;
         }
     }
@@ -1658,7 +1656,7 @@ public class DtNavMesh
         if (ip >= tile.data.header.polyCount)
             return DtStatus.DT_INVALID_PARAM;
 
-        var poly = tile.data.polys[ip];
+        ref var poly = ref tile.data.polys[ip];
 
         // Change flags.
         poly.flags = flags;
@@ -1722,7 +1720,7 @@ public class DtNavMesh
         if (ip >= tile.data.header.polyCount)
             return DtStatus.DT_INVALID_PARAM;
 
-        var poly = tile.data.polys[ip];
+        ref var poly = ref tile.data.polys[ip];
 
         poly.SetArea(area);
 

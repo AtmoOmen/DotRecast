@@ -107,10 +107,10 @@ public class DtMeshDataWriter
             if (cCompatibility)
                 RcIO.Write(stream, 0xFFFF, order);
 
-            for (var j = 0; j < data.polys[i].verts.Length; j++)
+            for (var j = 0; j < DtPoly.MAX_VERTS; j++)
                 RcIO.Write(stream, (short)data.polys[i].verts[j], order);
 
-            for (var j = 0; j < data.polys[i].neis.Length; j++)
+            for (var j = 0; j < DtPoly.MAX_VERTS; j++)
                 RcIO.Write(stream, (short)data.polys[i].neis[j], order);
 
             RcIO.Write(stream, (short)data.polys[i].flags, order);
