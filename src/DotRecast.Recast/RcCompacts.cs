@@ -18,6 +18,7 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Runtime.CompilerServices;
 using DotRecast.Core;
 
 namespace DotRecast.Recast;
@@ -63,29 +64,11 @@ public static class RcCompacts
 
         var xSize     = heightfield.width;
         var zSize     = heightfield.height;
-        var spanCount = GetHeightFieldSpanCount(context, heightfield);
+        var spanCount = GetHeightFieldSpanCount(heightfield);
+        var cells     = GC.AllocateUninitializedArray<RcCompactCell>(xSize * zSize);
+        var spans     = GC.AllocateUninitializedArray<RcCompactSpan>(spanCount);
+        var areas     = GC.AllocateUninitializedArray<int>(spanCount);
 
-        // Fill in header.
-        var compactHeightfield = new RcCompactHeightfield();
-        compactHeightfield.width          =  xSize;
-        compactHeightfield.height         =  zSize;
-        compactHeightfield.borderSize     =  heightfield.borderSize;
-        compactHeightfield.spanCount      =  spanCount;
-        compactHeightfield.walkableHeight =  walkableHeight;
-        compactHeightfield.walkableClimb  =  walkableClimb;
-        compactHeightfield.maxRegions     =  0;
-        compactHeightfield.bmin           =  heightfield.bmin;
-        compactHeightfield.bmax           =  heightfield.bmax;
-        compactHeightfield.bmax.Y         += walkableHeight * heightfield.ch;
-        compactHeightfield.cs             =  heightfield.cs;
-        compactHeightfield.ch             =  heightfield.ch;
-        compactHeightfield.cells          =  new RcCompactCell[xSize * zSize];
-        //chf.spans = new RcCompactSpan[spanCount];
-        compactHeightfield.areas          =  new int[spanCount];
-
-        var tempSpans = new RcCompactSpanBuilder[spanCount];
-
-        // Fill in cells and spans.
         var currentCellIndex = 0;
         var numColumns       = xSize * zSize;
 
@@ -105,9 +88,13 @@ public static class RcCompacts
                     var top = span.next != 0 ?
                                   heightfield.Span(span.next).smin :
                                   MAX_HEIGHT;
-                    tempSpans[currentCellIndex].y              = Math.Clamp(bot,       0, MAX_HEIGHT);
-                    tempSpans[currentCellIndex].h              = Math.Clamp(top - bot, 0, MAX_HEIGHT);
-                    compactHeightfield.areas[currentCellIndex] = span.area;
+                    var spanBuilder = new RcCompactSpanBuilder
+                    {
+                        y = Math.Clamp(bot,       0, MAX_HEIGHT),
+                        h = Math.Clamp(top - bot, 0, MAX_HEIGHT)
+                    };
+                    spans[currentCellIndex] = spanBuilder.Build();
+                    areas[currentCellIndex] = span.area;
                     currentCellIndex++;
                     tmpCount++;
                 }
@@ -115,82 +102,116 @@ public static class RcCompacts
                 spanIndex = span.next;
             }
 
-            compactHeightfield.cells[columnIndex] = new RcCompactCell(tmpIdx, tmpCount);
+            cells[columnIndex] = new(tmpIdx, tmpCount);
         }
 
-        // Find neighbour connections.
-        const int MAX_LAYERS    = RC_NOT_CONNECTED - 1;
-        var       maxLayerIndex = 0;
-        var       zStride       = xSize; // for readability
+        var maxLayerIndex = 0;
 
         for (var z = 0; z < zSize; ++z)
-        for (var x = 0; x < xSize; ++x)
         {
-            ref var cell = ref compactHeightfield.cells[x + (z * zStride)];
-
-            for (int i = cell.index, ni = cell.index + cell.count; i < ni; ++i)
+            for (var x = 0; x < xSize; ++x)
             {
-                ref var s = ref tempSpans[i];
+                var              column = x + (z * xSize);
+                ref readonly var cell   = ref cells[column];
 
-                for (var dir = 0; dir < 4; ++dir)
+                for (var i = cell.index; i < cell.index + cell.count; ++i)
                 {
-                    SetCon(ref s, dir, RC_NOT_CONNECTED);
-                    var neighborX = x + GetDirOffsetX(dir);
-                    var neighborZ = z + GetDirOffsetY(dir);
-
-                    // First check that the neighbour cell is in bounds.
-                    if (neighborX < 0 || neighborZ < 0 || neighborX >= xSize || neighborZ >= zSize)
-                        continue;
-
-                    // Iterate over all neighbour spans and check if any of the is
-                    // accessible from current cell.
-                    ref var neighborCell = ref compactHeightfield.cells[neighborX + (neighborZ * xSize)];
-
-                    for (int k = neighborCell.index, nk = neighborCell.index + neighborCell.count; k < nk; ++k)
-                    {
-                        ref var neighborSpan = ref tempSpans[k];
-                        var     bot          = Math.Max(s.y, neighborSpan.y);
-                        var     top          = Math.Min(s.y + s.h, neighborSpan.y + neighborSpan.h);
-
-                        // Check that the gap between the spans is walkable,
-                        // and that the climb height between the gaps is not too high.
-                        if (top - bot >= walkableHeight && MathF.Abs(neighborSpan.y - s.y) <= walkableClimb)
-                        {
-                            // Mark direction as walkable.
-                            var layerIndex = k - neighborCell.index;
-
-                            if (layerIndex < 0 || layerIndex > MAX_LAYERS)
-                            {
-                                maxLayerIndex = Math.Max(maxLayerIndex, layerIndex);
-                                continue;
-                            }
-
-                            SetCon(ref s, dir, layerIndex);
-                            break;
-                        }
-                    }
+                    var span = RcCompactSpanBuilder.NewBuilder(ref spans[i]);
+                    SetCon
+                    (
+                        ref span,
+                        0,
+                        x > 0 ?
+                            FindLayer(column - 1, span.y, span.h) :
+                            RC_NOT_CONNECTED
+                    );
+                    SetCon
+                    (
+                        ref span,
+                        1,
+                        z + 1 < zSize ?
+                            FindLayer(column + xSize, span.y, span.h) :
+                            RC_NOT_CONNECTED
+                    );
+                    SetCon
+                    (
+                        ref span,
+                        2,
+                        x + 1 < xSize ?
+                            FindLayer(column + 1, span.y, span.h) :
+                            RC_NOT_CONNECTED
+                    );
+                    SetCon
+                    (
+                        ref span,
+                        3,
+                        z > 0 ?
+                            FindLayer(column - xSize, span.y, span.h) :
+                            RC_NOT_CONNECTED
+                    );
+                    spans[i] = span.Build();
                 }
             }
         }
 
-        if (maxLayerIndex > MAX_LAYERS)
-            throw new Exception($"rcBuildCompactHeightfield: Heightfield has too many layers {maxLayerIndex} (max: {MAX_LAYERS})");
+        if (maxLayerIndex >= RC_NOT_CONNECTED)
+        {
+            throw new Exception($"rcBuildCompactHeightfield: Heightfield has too many layers {maxLayerIndex} (max: {RC_NOT_CONNECTED - 1})");
+        }
 
-        compactHeightfield.spans = GC.AllocateUninitializedArray<RcCompactSpan>(spanCount);
-        for (var i = 0; i < spanCount; ++i)
-            compactHeightfield.spans[i] = tempSpans[i].Build();
+        var boundsMax = heightfield.bmax;
+        boundsMax.Y += walkableHeight * heightfield.ch;
+        return new()
+        {
+            width          = xSize,
+            height         = zSize,
+            borderSize     = heightfield.borderSize,
+            spanCount      = spanCount,
+            walkableHeight = walkableHeight,
+            walkableClimb  = walkableClimb,
+            bmin           = heightfield.bmin,
+            bmax           = boundsMax,
+            cs             = heightfield.cs,
+            ch             = heightfield.ch,
+            cells          = cells,
+            spans          = spans,
+            areas          = areas
+        };
 
-        return compactHeightfield;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        int FindLayer
+        (
+            int column,
+            int bottom,
+            int height
+        )
+        {
+            ref readonly var neighbor = ref cells[column];
+
+            for (var layer = 0; layer < neighbor.count; ++layer)
+            {
+                ref readonly var other = ref spans[neighbor.index + layer];
+
+                if (Math.Abs(other.y - bottom)                                               > walkableClimb ||
+                    Math.Min(bottom + height, other.y + other.h) - Math.Max(bottom, other.y) < walkableHeight)
+                {
+                    continue;
+                }
+
+                if (layer < RC_NOT_CONNECTED)
+                {
+                    return layer;
+                }
+
+                maxLayerIndex = Math.Max(maxLayerIndex, layer);
+            }
+
+            return RC_NOT_CONNECTED;
+        }
     }
 
-    /// Returns the number of spans contained in the specified heightfield.
-    /// @ingroup recast
-    /// @param[in,out]	context		The build context to use during the operation.
-    /// @param[in]		heightfield	An initialized heightfield.
-    /// @returns The number of spans in the heightfield.
     private static int GetHeightFieldSpanCount
     (
-        RcContext     context,
         RcHeightfield heightfield
     )
     {

@@ -20,7 +20,7 @@ freely, subject to the following restrictions:
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Runtime.InteropServices;
 using DotRecast.Core;
 
 namespace DotRecast.Recast;
@@ -31,13 +31,32 @@ public static class RcRegions
 {
     private const int RC_NULL_NEI = 0xffff;
 
+    private const int LEVEL_STACK_COUNT = 8;
+
+    public sealed class WatershedWorkspace
+    {
+        internal readonly List<RcLevelStackEntry>[] Levels  = new List<RcLevelStackEntry>[LEVEL_STACK_COUNT];
+        internal readonly List<RcLevelStackEntry>   Flood   = new(256);
+        internal readonly List<RcDirtyEntry>        Changes = [];
+
+        internal int[] Regions   = [];
+        internal int[] Distances = [];
+
+        public WatershedWorkspace()
+        {
+            for (var i = 0; i < Levels.Length; ++i)
+            {
+                Levels[i] = new(256);
+            }
+        }
+    }
+
     public static int CalculateDistanceField
     (
         RcCompactHeightfield chf,
         int[]                src
     )
     {
-        int maxDist;
         var w = chf.width;
         var h = chf.height;
 
@@ -181,7 +200,7 @@ public static class RcRegions
             }
         }
 
-        maxDist = 0;
+        var maxDist = 0;
         for (var i = 0; i < chf.spanCount; ++i)
             maxDist = Math.Max(src[i], maxDist);
 
@@ -372,6 +391,7 @@ public static class RcRegions
         int[]                   srcReg,
         int[]                   srcDist,
         List<RcLevelStackEntry> stack,
+        List<RcDirtyEntry>      dirtyEntries,
         bool                    fillStack
     )
     {
@@ -392,108 +412,106 @@ public static class RcRegions
                         stack.Add(new RcLevelStackEntry(x, y, i));
             }
         }
-        else // use cells in the input stack
-        {
-            // mark all cells which already have a region
-            for (var j = 0; j < stack.Count; j++)
-            {
-                var i = stack[j].index;
-                if (srcReg[i] != 0)
-                    stack[j] = new RcLevelStackEntry(stack[j].x, stack[j].y, -1);
-            }
-        }
 
-        var dirtyEntries = new List<RcDirtyEntry>();
-        var iter         = 0;
+        var entries   = CollectionsMarshal.AsSpan(stack);
+        var remaining = entries.Length;
+        var iteration = 0;
 
-        while (stack.Count > 0)
+        while (remaining > 0)
         {
-            var failed = 0;
+            var pending = 0;
             dirtyEntries.Clear();
 
-            for (var j = 0; j < stack.Count; j++)
+            // 保留未分配格子的原始顺序，整轮结束后再提交区域变更。
+            for (var j = 0; j < remaining; ++j)
             {
-                var x = stack[j].x;
-                var y = stack[j].y;
-                var i = stack[j].index;
+                var entry = entries[j];
+                var i     = entry.index;
 
-                if (i < 0)
+                if (srcReg[i] != 0)
                 {
-                    failed++;
                     continue;
                 }
 
-                var     r    = srcReg[i];
-                var     d2   = 0xffff;
-                var     area = chf.areas[i];
-                ref var s    = ref chf.spans[i];
+                var              region   = 0;
+                var              distance = 0xffff;
+                var              area     = chf.areas[i];
+                ref readonly var span     = ref chf.spans[i];
 
                 for (var dir = 0; dir < 4; ++dir)
                 {
-                    if (GetCon(s, dir) == RC_NOT_CONNECTED)
-                        continue;
+                    var connection = GetCon(span, dir);
 
-                    var ax = x                              + GetDirOffsetX(dir);
-                    var ay = y                              + GetDirOffsetY(dir);
-                    var ai = chf.cells[ax + (ay * w)].index + GetCon(s, dir);
-                    if (chf.areas[ai] != area)
-                        continue;
-
-                    if (srcReg[ai] > 0 && (srcReg[ai] & RC_BORDER_REG) == 0)
+                    if (connection == RC_NOT_CONNECTED)
                     {
-                        if (srcDist[ai] + 2 < d2)
-                        {
-                            r  = srcReg[ai];
-                            d2 = srcDist[ai] + 2;
-                        }
+                        continue;
                     }
+
+                    var x         = entry.x                      + GetDirOffsetX(dir);
+                    var y         = entry.y                      + GetDirOffsetY(dir);
+                    var neighbor  = chf.cells[x + (y * w)].index + connection;
+                    var candidate = srcReg[neighbor];
+
+                    if (candidate                   <= 0    ||
+                        (candidate & RC_BORDER_REG) != 0    ||
+                        chf.areas[neighbor]         != area ||
+                        srcDist[neighbor] + 2       >= distance)
+                    {
+                        continue;
+                    }
+
+                    region   = candidate;
+                    distance = srcDist[neighbor] + 2;
                 }
 
-                if (r != 0)
+                if (region == 0)
                 {
-                    stack[j] = new RcLevelStackEntry(stack[j].x, stack[j].y, -1); // mark as used
-                    dirtyEntries.Add(new RcDirtyEntry(i, r, d2));
+                    entries[pending++] = entry;
+                    continue;
                 }
-                else
-                    failed++;
+
+                dirtyEntries.Add(new(i, region, distance));
             }
 
-            // Copy entries that differ between src and dst to keep them in sync.
-            for (var i = 0; i < dirtyEntries.Count; i++)
+            remaining = pending;
+
+            if (dirtyEntries.Count == 0)
             {
-                var idx = dirtyEntries[i].index;
-                srcReg[idx]  = dirtyEntries[i].region;
-                srcDist[idx] = dirtyEntries[i].distance2;
-            }
-
-            if (failed == stack.Count())
                 break;
+            }
 
-            if (level > 0)
+            foreach (ref readonly var change in CollectionsMarshal.AsSpan(dirtyEntries))
             {
-                ++iter;
-                if (iter >= maxIter)
-                    break;
+                srcReg[change.index]  = change.region;
+                srcDist[change.index] = change.distance2;
+            }
+
+            if (level       > 0 &&
+                ++iteration >= maxIter)
+            {
+                break;
             }
         }
+
+        stack.RemoveRange(remaining, stack.Count - remaining);
     }
 
     private static void SortCellsByLevel
     (
-        int                           startLevel,
-        RcCompactHeightfield          chf,
-        int[]                         srcReg,
-        int                           nbStacks,
-        List<List<RcLevelStackEntry>> stacks,
-        int                           loglevelsPerStack
-    ) // the levels per stack (2 in our case) as a bit shift
+        int                       startLevel,
+        RcCompactHeightfield      chf,
+        int[]                     srcReg,
+        List<RcLevelStackEntry>[] stacks
+    )
     {
         var w = chf.width;
         var h = chf.height;
-        startLevel = startLevel >> loglevelsPerStack;
+        startLevel >>= 1;
 
-        for (var j = 0; j < nbStacks; ++j)
-            stacks[j].Clear();
+        foreach (var stack in stacks)
+        {
+            stack.Clear();
+        }
 
         // put all cells in the level range into the appropriate stacks
         for (var y = 0; y < h; ++y)
@@ -506,9 +524,9 @@ public static class RcRegions
                 if (chf.areas[i] == RC_NULL_AREA || srcReg[i] != 0)
                     continue;
 
-                var level = chf.dist[i] >> loglevelsPerStack;
+                var level = chf.dist[i] >> 1;
                 var sId   = startLevel - level;
-                if (sId >= nbStacks)
+                if (sId >= stacks.Length)
                     continue;
 
                 if (sId < 0)
@@ -526,13 +544,12 @@ public static class RcRegions
         int[]                   srcReg
     )
     {
-        for (var j = 0; j < srcStack.Count; j++)
+        foreach (var entry in srcStack)
         {
-            var i = srcStack[j].index;
-            if (i < 0 || srcReg[i] != 0)
-                continue;
-
-            dstStack.Add(srcStack[j]);
+            if (srcReg[entry.index] == 0)
+            {
+                dstStack.Add(entry);
+            }
         }
     }
 
@@ -586,19 +603,18 @@ public static class RcRegions
         if (rega.areaType != regb.areaType)
             return false;
 
-        var n = 0;
-        for (var i = 0; i < rega.connections.Count; ++i)
-            if (rega.connections[i] == regb.id)
-                n++;
+        var count = 0;
 
-        if (n > 1)
-            return false;
-
-        for (var i = 0; i < rega.floors.Count; ++i)
-            if (rega.floors[i] == regb.id)
+        foreach (var connection in rega.connections)
+        {
+            if (connection == regb.id &&
+                ++count    > 1)
+            {
                 return false;
+            }
+        }
 
-        return true;
+        return !rega.floors.Contains(regb.id);
     }
 
     private static void AddUniqueFloorRegion
@@ -660,8 +676,10 @@ public static class RcRegions
 
         RemoveAdjacentNeighbours(rega);
 
-        for (var j = 0; j < regb.floors.Count; ++j)
-            AddUniqueFloorRegion(rega, regb.floors[j]);
+        foreach (var floor in regb.floors)
+        {
+            AddUniqueFloorRegion(rega, floor);
+        }
 
         rega.spanCount += regb.spanCount;
         regb.spanCount =  0;
@@ -699,10 +717,7 @@ public static class RcRegions
             r = srcReg[ai];
         }
 
-        if (r == srcReg[i])
-            return false;
-
-        return true;
+        return r != srcReg[i];
     }
 
     private static void WalkContour
@@ -803,7 +818,6 @@ public static class RcRegions
 
     private static int MergeAndFilterRegions
     (
-        RcContext            ctx,
         int                  minRegionArea,
         int                  mergeRegionSize,
         int                  maxRegionId,
@@ -879,8 +893,8 @@ public static class RcRegions
         }
 
         // Remove too small regions.
-        List<int> stack = [with(32)];
-        List<int> trace = [with(32)];
+        var stack = new List<int>(32);
+        var trace = new List<int>(32);
 
         for (var i = 0; i < nreg; ++i)
         {
@@ -915,15 +929,15 @@ public static class RcRegions
                 spanCount += creg.spanCount;
                 trace.Add(ri);
 
-                for (var j = 0; j < creg.connections.Count; ++j)
+                foreach (var connection in creg.connections)
                 {
-                    if ((creg.connections[j] & RC_BORDER_REG) != 0)
+                    if ((connection & RC_BORDER_REG) != 0)
                     {
                         connectsToBorder = true;
                         continue;
                     }
 
-                    var neireg = regions[creg.connections[j]];
+                    var neireg = regions[connection];
                     if (neireg.visited)
                         continue;
 
@@ -943,16 +957,16 @@ public static class RcRegions
             if (spanCount < minRegionArea && !connectsToBorder)
             {
                 // Kill all visited regions.
-                for (var j = 0; j < trace.Count; ++j)
+                foreach (var index in trace)
                 {
-                    regions[trace[j]].spanCount = 0;
-                    regions[trace[j]].id        = 0;
+                    regions[index].spanCount = 0;
+                    regions[index].id        = 0;
                 }
             }
         }
 
         // Merge too small regions to neighbour regions.
-        var mergeCount = 0;
+        int mergeCount;
 
         do
         {
@@ -980,12 +994,14 @@ public static class RcRegions
                 var smallest = 0xfffffff;
                 var mergeId  = reg.id;
 
-                for (var j = 0; j < reg.connections.Count; ++j)
+                foreach (var connection in reg.connections)
                 {
-                    if ((reg.connections[j] & RC_BORDER_REG) != 0)
+                    if ((connection & RC_BORDER_REG) != 0)
+                    {
                         continue;
+                    }
 
-                    var mreg = regions[reg.connections[j]];
+                    var mreg = regions[connection];
                     if (mreg.id == 0 || (mreg.id & RC_BORDER_REG) != 0 || mreg.overlap)
                         continue;
 
@@ -1086,7 +1102,6 @@ public static class RcRegions
 
     private static bool MergeAndFilterLayerRegions
     (
-        RcContext            ctx,
         int                  minRegionArea,
         ref int              maxRegionId,
         RcCompactHeightfield chf,
@@ -1104,7 +1119,7 @@ public static class RcRegions
             regions[i] = new RcRegion(i);
 
         // Find region neighbours and overlapping regions.
-        List<int> lregs = [with(32)];
+        var lregs = new List<int>(32);
 
         for (var y = 0; y < h; ++y)
         for (var x = 0; x < w; ++x)
@@ -1167,7 +1182,7 @@ public static class RcRegions
             regions[i].id = 0;
 
         // Merge montone regions to create non-overlapping areas.
-        List<int> stack = [with(32)];
+        var stack = new List<int>(32);
 
         for (var i = 1; i < nreg; ++i)
         {
@@ -1204,26 +1219,22 @@ public static class RcRegions
                         continue;
 
                     // Skip if the neighbour is overlapping root region.
-                    var overlap = false;
-
-                    for (var k = 0; k < root.floors.Count; k++)
-                        if (root.floors[k] == nei)
-                        {
-                            overlap = true;
-                            break;
-                        }
-
-                    if (overlap)
+                    if (root.floors.Contains(nei))
+                    {
                         continue;
+                    }
 
                     // Deepen
                     stack.Add(nei);
 
                     // Mark layer id
                     regn.id = layerId;
+
                     // Merge current layers to root.
-                    for (var k = 0; k < regn.floors.Count; ++k)
-                        AddUniqueFloorRegion(root, regn.floors[k]);
+                    foreach (var floor in regn.floors)
+                    {
+                        AddUniqueFloorRegion(root, floor);
+                    }
 
                     root.ymin             =  Math.Min(root.ymin, regn.ymin);
                     root.ymax             =  Math.Max(root.ymax, regn.ymax);
@@ -1497,7 +1508,7 @@ public static class RcRegions
         ctx.StartTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FILTER);
         // Merge regions and filter out small regions.
         var overlaps = new List<int>();
-        chf.maxRegions = MergeAndFilterRegions(ctx, minRegionArea, mergeRegionArea, id, chf, srcReg, overlaps);
+        chf.maxRegions = MergeAndFilterRegions(minRegionArea, mergeRegionArea, id, chf, srcReg, overlaps);
 
         // Monotone partitioning does not generate overlapping regions.
         ctx.StopTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FILTER);
@@ -1534,7 +1545,8 @@ public static class RcRegions
         RcContext            ctx,
         RcCompactHeightfield chf,
         int                  minRegionArea,
-        int                  mergeRegionArea
+        int                  mergeRegionArea,
+        WatershedWorkspace   workspace = null
     )
     {
         using var timer = ctx.ScopedTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS);
@@ -1545,17 +1557,24 @@ public static class RcRegions
 
         ctx.StartTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_WATERSHED);
 
-        const int LOG_NB_STACKS = 3;
-        const int NB_STACKS     = 1 << LOG_NB_STACKS;
-        var       lvlStacks     = new List<List<RcLevelStackEntry>>();
-        for (var i = 0; i < NB_STACKS; ++i)
-            lvlStacks.Add([with(256)]);
+        workspace ??= new();
+        var lvlStacks    = workspace.Levels;
+        var stack        = workspace.Flood;
+        var dirtyEntries = workspace.Changes;
 
-        List<RcLevelStackEntry> stack = [with(256)];
+        if (workspace.Regions.Length < chf.spanCount)
+        {
+            var capacity = Math.Max(chf.spanCount, workspace.Regions.Length * 2);
+            workspace.Regions   = new int[capacity];
+            workspace.Distances = GC.AllocateUninitializedArray<int>(capacity);
+        }
+        else
+        {
+            Array.Clear(workspace.Regions, 0, chf.spanCount);
+        }
 
-        var srcReg  = new int[chf.spanCount];
-        var srcDist = new int[chf.spanCount];
-
+        var srcReg   = workspace.Regions;
+        var srcDist  = workspace.Distances;
         var regionId = 1;
         var level    = (chf.maxDistance + 1) & ~1;
 
@@ -1563,7 +1582,7 @@ public static class RcRegions
         // watershed "overflows" and simplifies the regions. Tying it to
         // agent radius was usually good indication how greedy it could be.
         // readonly int expandIters = 4 + walkableRadius * 2;
-        var expandIters = 8;
+        const int EXPAND_ITERS = 8;
 
         if (borderSize > 0)
         {
@@ -1590,12 +1609,12 @@ public static class RcRegions
             level = level >= 2 ?
                         level - 2 :
                         0;
-            sId = (sId + 1) & (NB_STACKS - 1);
+            sId = (sId + 1) & (LEVEL_STACK_COUNT - 1);
 
             // ctx->StartTimer(RC_TIMER_DIVIDE_TO_LEVELS);
 
             if (sId == 0)
-                SortCellsByLevel(level, chf, srcReg, NB_STACKS, lvlStacks, 1);
+                SortCellsByLevel(level, chf, srcReg, lvlStacks);
             else
                 AppendStacks(lvlStacks[sId - 1], lvlStacks[sId], srcReg); // copy left overs from last level
 
@@ -1604,24 +1623,19 @@ public static class RcRegions
             ctx.StartTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_EXPAND);
 
             // Expand current regions until no empty connected cells found.
-            ExpandRegions(expandIters, level, chf, srcReg, srcDist, lvlStacks[sId], false);
+            ExpandRegions(EXPAND_ITERS, level, chf, srcReg, srcDist, lvlStacks[sId], dirtyEntries, false);
 
             ctx.StopTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_EXPAND);
 
             ctx.StartTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FLOOD);
 
             // Mark new regions with IDs.
-            for (var j = 0; j < lvlStacks[sId].Count; j++)
+            foreach (var current in lvlStacks[sId])
             {
-                var current = lvlStacks[sId][j];
-                var x       = current.x;
-                var y       = current.y;
-                var i       = current.index;
-
-                if (i >= 0 && srcReg[i] == 0)
+                if (srcReg[current.index] == 0 &&
+                    FloodRegion(current.x, current.y, current.index, level, regionId, chf, srcReg, srcDist, stack))
                 {
-                    if (FloodRegion(x, y, i, level, regionId, chf, srcReg, srcDist, stack))
-                        regionId++;
+                    regionId++;
                 }
             }
 
@@ -1629,7 +1643,7 @@ public static class RcRegions
         }
 
         // Expand current regions until no empty connected cells found.
-        ExpandRegions(expandIters * 8, 0, chf, srcReg, srcDist, stack, true);
+        ExpandRegions(EXPAND_ITERS * 8, 0, chf, srcReg, srcDist, stack, dirtyEntries, true);
 
         ctx.StopTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_WATERSHED);
 
@@ -1637,7 +1651,7 @@ public static class RcRegions
 
         // Merge regions and filter out small regions.
         var overlaps = new List<int>();
-        chf.maxRegions = MergeAndFilterRegions(ctx, minRegionArea, mergeRegionArea, regionId, chf, srcReg, overlaps);
+        chf.maxRegions = MergeAndFilterRegions(minRegionArea, mergeRegionArea, regionId, chf, srcReg, overlaps);
 
         // If overlapping regions were found during merging, split those regions.
         if (overlaps.Count > 0)
@@ -1780,11 +1794,11 @@ public static class RcRegions
             }
         }
 
-        using (var timerFilter = ctx.ScopedTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FILTER))
+        using (ctx.ScopedTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FILTER))
         {
             // Merge monotone regions to layers and remove small regions.
             chf.maxRegions = id;
-            if (!MergeAndFilterLayerRegions(ctx, minRegionArea, ref chf.maxRegions, chf, srcReg))
+            if (!MergeAndFilterLayerRegions(minRegionArea, ref chf.maxRegions, chf, srcReg))
                 return false;
         }
 

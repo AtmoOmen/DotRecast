@@ -1,4 +1,4 @@
-using DotRecast.Core;
+using System;
 using DotRecast.Core.Numerics;
 using DotRecast.Recast;
 
@@ -25,9 +25,12 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
     )
     {
         if (navMeshQuery == null)
+        {
             return;
+        }
 
-        SampleGround(acfg, es, (pt, heightRange, out height) => GetNavMeshHeight(navMeshQuery, pt, acfg.cellSize, heightRange, out height));
+        var query = new HeightQuery(navMeshQuery, acfg.cellSize);
+        SampleGround(acfg, es, query.Sample);
     }
 
     public static DtNavMeshQuery CreateQuery
@@ -73,51 +76,47 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
                    new DtNavMeshQuery(mesh);
     }
 
-
-    private static bool GetNavMeshHeight
+    private sealed class HeightQuery
     (
         DtNavMeshQuery navMeshQuery,
-        RcVec3f        pt,
-        float          cs,
-        float          heightRange,
-        out float      height
-    )
+        float          cellSize
+    ) : IDtPolyQuery
     {
-        height = 0;
+        private RcVec3f position;
+        private float   height;
+        private float   ceiling;
 
-        var halfExtents = new RcVec3f(cs, heightRange, cs);
-        var maxHeight   = pt.Y + heightRange;
-        var found       = new RcAtomicBoolean();
-        var minHeight   = new RcAtomicFloat(pt.Y);
-
-        var query = new DtCallbackPolyQuery(UpdateMinHeight);
-
-        navMeshQuery.QueryPolygons(pt, halfExtents, DtQueryNoOpFilter.Shared, query);
-
-        if (found.Get())
-        {
-            height = minHeight.Get();
-            return true;
-        }
-
-        height = pt.Y;
-        return false;
-
-        void UpdateMinHeight
+        public bool Sample
         (
-            DtMeshTile tile,
-            DtPoly     poly,
-            long       refs
+            RcVec3f   point,
+            float     heightRange,
+            out float result
         )
         {
-            var status = navMeshQuery.GetPolyHeight(refs, pt, out var h);
+            position = point;
+            height   = point.Y;
+            ceiling  = point.Y + heightRange;
 
-            if (status.Succeeded())
+            navMeshQuery.QueryPolygons(point, new RcVec3f(cellSize, heightRange, cellSize), DtQueryNoOpFilter.Shared, this);
+            result = height;
+            return height > point.Y;
+        }
+
+        public void Process
+        (
+            DtMeshTile         tile,
+            ReadOnlySpan<int>  polys,
+            ReadOnlySpan<long> polyRefs,
+            int                count
+        )
+        {
+            for (var i = 0; i < count; ++i)
             {
-                if (h > minHeight.Get() && h < maxHeight)
+                if (navMeshQuery.GetPolyHeight(polyRefs[i], position, out var candidate).Succeeded() &&
+                    candidate > height                                                               &&
+                    candidate < ceiling)
                 {
-                    minHeight.Exchange(h);
-                    found.Set(true);
+                    height = candidate;
                 }
             }
         }

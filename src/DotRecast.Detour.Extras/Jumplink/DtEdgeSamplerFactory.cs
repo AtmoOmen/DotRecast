@@ -5,31 +5,28 @@ namespace DotRecast.Detour.Extras.Jumplink;
 
 public class DtEdgeSamplerFactory
 {
-    public DtEdgeSampler Get
+    public static DtEdgeSampler Get
     (
         DtJumpLinkBuilderConfig acfg,
         DtJumpLinkType          type,
         DtJumpEdge              edge
     )
     {
-        IDtTrajectory trajectory;
-
-        switch (type.Bit)
+        var trajectory = type.Bit switch
         {
-            case DtJumpLinkType.EDGE_JUMP_BIT:
-                trajectory = new DtBallisticTrajectory(acfg.verticalSpeed, acfg.gravity);
-                break;
-            case DtJumpLinkType.EDGE_CLIMB_DOWN_BIT:
-                trajectory = new DtBallisticTrajectory(0, acfg.gravity);
-                break;
-            case DtJumpLinkType.EDGE_JUMP_OVER_BIT:
-            default:
-                throw new ArgumentException("Unsupported jump type " + type);
-        }
+            DtJumpLinkType.EDGE_JUMP_BIT       => new DtBallisticTrajectory(acfg.verticalSpeed, acfg.gravity),
+            DtJumpLinkType.EDGE_CLIMB_DOWN_BIT => new DtBallisticTrajectory(0,                  acfg.gravity),
+            _                                  => throw new ArgumentException("Unsupported jump type " + type)
+        };
 
-        var es = new DtEdgeSampler(edge, trajectory);
+        var es = new DtEdgeSampler(edge, trajectory)
+        {
+            start =
+            {
+                height = acfg.agentClimb * 2
+            }
+        };
 
-        es.start.height = acfg.agentClimb * 2;
         var offset = new RcVec3f();
         Trans2d(ref offset, es.az, es.ay, new RcVec2f(acfg.startDistance, -acfg.agentClimb));
         Vadd(ref es.start.p, edge.sp, offset);
@@ -39,13 +36,17 @@ public class DtEdgeSamplerFactory
         var cs       = acfg.cellSize;
         var nsamples = Math.Max(2, (int)MathF.Ceiling(dx / cs));
 
+        es.end.EnsureCapacity(nsamples);
+
         for (var j = 0; j < nsamples; ++j)
         {
             var v  = j / (float)(nsamples - 1);
             var ox = (2 * acfg.agentRadius) + (dx * v);
             Trans2d(ref offset, es.az, es.ay, new RcVec2f(ox, acfg.minHeight));
-            var end = new DtGroundSegment();
-            end.height = acfg.heightRange;
+            var end = new DtGroundSegment
+            {
+                height = acfg.heightRange
+            };
             Vadd(ref end.p, edge.sp, offset);
             Vadd(ref end.q, edge.sq, offset);
             es.end.Add(end);
@@ -54,7 +55,7 @@ public class DtEdgeSamplerFactory
         return es;
     }
 
-    private void Vadd
+    private static void Vadd
     (
         ref RcVec3f dest,
         RcVec3f     v1,
@@ -66,7 +67,7 @@ public class DtEdgeSamplerFactory
         dest.Z = v1.Z + v2.Z;
     }
 
-    private void Trans2d
+    private static void Trans2d
     (
         ref RcVec3f dst,
         RcVec3f     ax,

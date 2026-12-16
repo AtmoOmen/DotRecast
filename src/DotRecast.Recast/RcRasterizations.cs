@@ -19,6 +19,8 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 
@@ -70,83 +72,70 @@ public static class RcRasterizations
         int           flagMergeThreshold
     )
     {
-        // Create the new span.
-        var     newSpanIndex = heightfield.spanPool.Alloc();
-        ref var newSpan      = ref heightfield.Span(newSpanIndex);
-        newSpan.smin = min;
-        newSpan.smax = max;
-        newSpan.area = areaID;
-        newSpan.next = 0;
+        ref var head     = ref heightfield.spans[x + (z * heightfield.width)];
+        var     pool     = heightfield.spanPool;
+        var     current  = head;
+        uint    previous = 0;
 
-        var columnIndex = x + (z * heightfield.width);
-
-        // Empty cell, add the first span.
-        if (heightfield.spans[columnIndex] == 0)
+        while (current                 != 0 &&
+               pool.Span(current).smax < min)
         {
-            heightfield.spans[columnIndex] = newSpanIndex;
+            previous = current;
+            current  = pool.Span(current).next;
+        }
+
+        // 首个重叠区间原位扩展，只有完全分离的区间才需要分配新节点。
+        if (current                 != 0 &&
+            pool.Span(current).smin <= max)
+        {
+            ref var merged = ref pool.Span(current);
+            min = Math.Min(min, merged.smin);
+            var next = current;
+
+            do
+            {
+                ref var span = ref pool.Span(next);
+                max = Math.Max(max, span.smax);
+
+                if (max - span.smax <= flagMergeThreshold)
+                {
+                    areaID = Math.Max(areaID, span.area);
+                }
+
+                var consumed = next;
+                next = span.next;
+
+                if (consumed != current)
+                {
+                    pool.Free(consumed);
+                }
+            }
+            while (next                 != 0 &&
+                   pool.Span(next).smin <= max);
+
+            merged.smin = min;
+            merged.smax = max;
+            merged.area = areaID;
+            merged.next = next;
             return true;
         }
 
-        uint previousSpanIndex = 0;
-        var  currentSpanIndex  = heightfield.spans[columnIndex];
-
-        // Insert the new span, possibly merging it with existing spans.
-        while (currentSpanIndex != 0)
+        var index = pool.Alloc();
+        pool.Span(index) = new()
         {
-            ref var currentSpan = ref heightfield.Span(currentSpanIndex);
+            smin = min,
+            smax = max,
+            area = areaID,
+            next = current
+        };
 
-            if (currentSpan.smin > newSpan.smax)
-            {
-                // Current span is further than the new span, break.
-                break;
-            }
-
-            if (currentSpan.smax < newSpan.smin)
-            {
-                // Current span is completely before the new span.  Keep going.
-                previousSpanIndex = currentSpanIndex;
-                currentSpanIndex  = currentSpan.next;
-            }
-            else
-            {
-                // The new span overlaps with an existing span.  Merge them.
-                if (currentSpan.smin < newSpan.smin)
-                    newSpan.smin = currentSpan.smin;
-
-                if (currentSpan.smax > newSpan.smax)
-                    newSpan.smax = currentSpan.smax;
-
-                // Merge flags.
-                if (MathF.Abs(newSpan.smax - currentSpan.smax) <= flagMergeThreshold)
-                {
-                    // Higher area ID numbers indicate higher resolution priority.
-                    newSpan.area = Math.Max(newSpan.area, currentSpan.area);
-                }
-
-                // Remove the current span since it's now merged with newSpan.
-                // Keep going because there might be other overlapping spans that also need to be merged.
-                var next = currentSpan.next;
-                if (previousSpanIndex != 0)
-                    heightfield.Span(previousSpanIndex).next = next;
-                else
-                    heightfield.spans[columnIndex] = next;
-
-                heightfield.spanPool.Free(currentSpanIndex);
-                currentSpanIndex = next;
-            }
-        }
-
-        // Insert new span after prev
-        if (previousSpanIndex != 0)
+        if (previous == 0)
         {
-            newSpan.next                             = heightfield.Span(previousSpanIndex).next;
-            heightfield.Span(previousSpanIndex).next = newSpanIndex;
+            head = index;
         }
         else
         {
-            // This span should go before the others in the list
-            newSpan.next                   = heightfield.spans[columnIndex];
-            heightfield.spans[columnIndex] = newSpanIndex;
+            pool.Span(previous).next = index;
         }
 
         return true;
@@ -231,7 +220,9 @@ public static class RcRasterizations
         int           flagMergeThreshold
     )
     {
+#if DEBUG
         RcDebug.Assert(context);
+#endif
 
         // Span is zero size or inverted size. Ignore.
         if (spanMin >= spanMax)
@@ -274,58 +265,53 @@ public static class RcRasterizations
         int         axis
     )
     {
-        // How far positive or negative away from the separating axis is each vertex.
-        Span<float> inVertAxisDelta = stackalloc float[12];
-        for (var inVert = 0; inVert < inVertsCount; ++inVert)
-            inVertAxisDelta[inVert] = axisOffset - inVerts[inVertsOffset + (inVert * 3) + axis];
-
+        var vertices  = MemoryMarshal.Cast<float, Vector3>(inVerts);
+        var input     = vertices.Slice(inVertsOffset / 3, inVertsCount);
+        var first     = outVerts1 / 3;
+        var second    = outVerts2 / 3;
         var poly1Vert = 0;
         var poly2Vert = 0;
 
-        for (int inVertA = 0, inVertB = inVertsCount - 1; inVertA < inVertsCount; inVertB = inVertA, ++inVertA)
+        if (!input.IsEmpty)
         {
-            // If the two vertices are on the same side of the separating axis
-            var sameSide = (inVertAxisDelta[inVertA] >= 0) == (inVertAxisDelta[inVertB] >= 0);
+            var previous = input[^1];
+            var previousDelta = axisOffset -
+                                (axis == RcAxis.RC_AXIS_X ?
+                                     previous.X :
+                                     previous.Z);
 
-            if (!sameSide)
+            foreach (var point in input)
             {
-                var s = inVertAxisDelta[inVertB] / (inVertAxisDelta[inVertB] - inVertAxisDelta[inVertA]);
-                inVerts[outVerts1 + (poly1Vert * 3) + 0] = inVerts[inVertsOffset                        + (inVertB * 3) + 0] +
-                                                           ((inVerts[inVertsOffset + (inVertA * 3) + 0] - inVerts[inVertsOffset + (inVertB * 3) + 0]) * s);
-                inVerts[outVerts1 + (poly1Vert * 3) + 1] = inVerts[inVertsOffset                        + (inVertB * 3) + 1] +
-                                                           ((inVerts[inVertsOffset + (inVertA * 3) + 1] - inVerts[inVertsOffset + (inVertB * 3) + 1]) * s);
-                inVerts[outVerts1 + (poly1Vert * 3) + 2] = inVerts[inVertsOffset                        + (inVertB * 3) + 2] +
-                                                           ((inVerts[inVertsOffset + (inVertA * 3) + 2] - inVerts[inVertsOffset + (inVertB * 3) + 2]) * s);
-                RcVec.Copy(inVerts, outVerts2 + (poly2Vert * 3), inVerts, outVerts1 + (poly1Vert * 3));
-                poly1Vert++;
-                poly2Vert++;
+                var delta = axisOffset -
+                            (axis == RcAxis.RC_AXIS_X ?
+                                 point.X :
+                                 point.Z);
+                var crosses = (delta >= 0) != (previousDelta >= 0);
 
-                // add the i'th point to the right polygon. Do NOT add points that are on the dividing line
-                // since these were already added above
-                if (inVertAxisDelta[inVertA] > 0)
+                if (crosses)
                 {
-                    RcVec.Copy(inVerts, outVerts1 + (poly1Vert * 3), inVerts, inVertsOffset + (inVertA * 3));
-                    poly1Vert++;
-                }
-                else if (inVertAxisDelta[inVertA] < 0)
-                {
-                    RcVec.Copy(inVerts, outVerts2 + (poly2Vert * 3), inVerts, inVertsOffset + (inVertA * 3));
-                    poly2Vert++;
-                }
-            }
-            else
-            {
-                // add the i'th point to the right polygon. Addition is done even for points on the dividing line
-                if (inVertAxisDelta[inVertA] >= 0)
-                {
-                    RcVec.Copy(inVerts, outVerts1 + (poly1Vert * 3), inVerts, inVertsOffset + (inVertA * 3));
-                    poly1Vert++;
-                    if (inVertAxisDelta[inVertA] != 0)
-                        continue;
+                    var fraction     = previousDelta / (previousDelta - delta);
+                    var intersection = previous + ((point - previous) * fraction);
+                    vertices[first  + poly1Vert++] = intersection;
+                    vertices[second + poly2Vert++] = intersection;
                 }
 
-                RcVec.Copy(inVerts, outVerts2 + (poly2Vert * 3), inVerts, inVertsOffset + (inVertA * 3));
-                poly2Vert++;
+                if (delta > 0 ||
+                    (!crosses &&
+                     delta >= 0))
+                {
+                    vertices[first + poly1Vert++] = point;
+                }
+
+                if (delta < 0 ||
+                    (!crosses &&
+                     delta <= 0))
+                {
+                    vertices[second + poly2Vert++] = point;
+                }
+
+                previous      = point;
+                previousDelta = delta;
             }
         }
 
@@ -348,8 +334,7 @@ public static class RcRasterizations
     /// @param[in] 	inverseCellSize		1 / cellSize
     /// @param[in] 	inverseCellHeight	1 / cellHeight
     /// @param[in] 	flagMergeThreshold	The threshold in which area flags will be merged 
-    /// @returns true if the operation completes successfully.  false if there was an error adding spans to the heightfield.
-    private static bool RasterizeTri
+    private static void RasterizeTri
     (
         float[]       verts,
         int           v0,
@@ -376,7 +361,9 @@ public static class RcRasterizations
 
         // If the triangle does not touch the bounding box of the heightfield, skip the triangle.
         if (!OverlapBounds(triBBMin, triBBMax, heightfieldBBMin, heightfieldBBMax))
-            return true;
+        {
+            return;
+        }
 
         var w  = heightfield.width;
         var h  = heightfield.height;
@@ -400,14 +387,13 @@ public static class RcRasterizations
         RcVec.Copy(buf, 0, verts, v0 * 3);
         RcVec.Copy(buf, 3, verts, v1 * 3);
         RcVec.Copy(buf, 6, verts, v2 * 3);
-        int nvRow;
         var nvIn = 3;
 
         for (var z = z0; z <= z1; ++z)
         {
             // Clip polygon to row. Store the remaining polygon as well
-            var cellZ = heightfieldBBMin.Z                                   + (z * cellSize);
-            DividePoly(buf, @in, nvIn, inRow, out nvRow, p1, out nvIn, cellZ + cellSize, RcAxis.RC_AXIS_Z);
+            var cellZ = heightfieldBBMin.Z                                       + (z * cellSize);
+            DividePoly(buf, @in, nvIn, inRow, out var nvRow, p1, out nvIn, cellZ + cellSize, RcAxis.RC_AXIS_Z);
             (@in, p1) = (p1, @in);
 
             if (nvRow < 3)
@@ -435,14 +421,13 @@ public static class RcRasterizations
             x0 = Math.Clamp(x0, -1, w - 1);
             x1 = Math.Clamp(x1, 0,  w - 1);
 
-            int nv;
             var nv2 = nvRow;
 
             for (var x = x0; x <= x1; ++x)
             {
                 // Clip polygon to column. store the remaining polygon as well
-                var cx = heightfieldBBMin.X                             + (x * cellSize);
-                DividePoly(buf, inRow, nv2, p1, out nv, p2, out nv2, cx + cellSize, RcAxis.RC_AXIS_X);
+                var cx = heightfieldBBMin.X                                 + (x * cellSize);
+                DividePoly(buf, inRow, nv2, p1, out var nv, p2, out nv2, cx + cellSize, RcAxis.RC_AXIS_X);
                 (inRow, p2) = (p2, inRow);
 
                 if (nv < 3)
@@ -485,8 +470,6 @@ public static class RcRasterizations
                 AddSpan(heightfield, x, z, spanMinCellIndex, spanMaxCellIndex, areaID, flagMergeThreshold);
             }
         }
-
-        return true;
     }
 
     /// Rasterizes a single triangle into the specified heightfield.

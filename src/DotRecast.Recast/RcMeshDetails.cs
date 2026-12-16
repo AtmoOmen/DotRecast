@@ -56,11 +56,11 @@ public static class RcMeshDetails
             var v1Sq = Dot2(v1, v1);
             var v2Sq = Dot2(v2, v2);
             var v3Sq = Dot2(v3, v3);
-            c.X = ((v1Sq * (v2.Z - v3.Z)) + (v2Sq * (v3.Z - v1.Z)) + (v3Sq * (v1.Z - v2.Z))) / (2 * cp);
-            c.Y = 0;
-            c.Z = ((v1Sq * (v3.X - v2.X)) + (v2Sq * (v1.X - v3.X)) + (v3Sq * (v2.X - v1.X))) / (2 * cp);
-            r   = Dist2(c, v1);
-            c   = c + p1;
+            c.X =  ((v1Sq * (v2.Z - v3.Z)) + (v2Sq * (v3.Z - v1.Z)) + (v3Sq * (v1.Z - v2.Z))) / (2 * cp);
+            c.Y =  0;
+            c.Z =  ((v1Sq * (v3.X - v2.X)) + (v2Sq * (v1.X - v3.X)) + (v3Sq * (v2.X - v1.X))) / (2 * cp);
+            r   =  Dist2(c, v1);
+            c   += p1;
             return true;
         }
 
@@ -123,10 +123,7 @@ public static class RcMeshDetails
         if (d > 0)
             t /= d;
 
-        if (t < 0)
-            t = 0;
-        else if (t > 1)
-            t = 1;
+        t = Math.Clamp(t, 0f, 1f);
 
         dx = verts[p + 0] + (t * pqx) - verts[pt + 0];
         dy = verts[p + 1] + (t * pqy) - verts[pt + 1];
@@ -152,10 +149,7 @@ public static class RcMeshDetails
         if (d > 0)
             t /= d;
 
-        if (t < 0)
-            t = 0;
-        else if (t > 1)
-            t = 1;
+        t = Math.Clamp(t, 0f, 1f);
 
         dx = poly[p + 0] + (t * pqx) - verts.X;
         dz = poly[p + 2] + (t * pqz) - verts.Z;
@@ -181,10 +175,7 @@ public static class RcMeshDetails
         if (d > 0)
             t /= d;
 
-        if (t < 0)
-            t = 0;
-        else if (t > 1)
-            t = 1;
+        t = Math.Clamp(t, 0f, 1f);
 
         dx = poly[p + 0] + (t * pqx) - verts[pt + 0];
         dz = poly[p + 2] + (t * pqz) - verts[pt + 2];
@@ -213,10 +204,9 @@ public static class RcMeshDetails
                 dmin = d;
         }
 
-        if (dmin == float.MaxValue)
-            return -1;
-
-        return dmin;
+        return dmin < float.MaxValue ?
+                   dmin :
+                   -1;
     }
 
     public static float DistToPoly
@@ -502,14 +492,14 @@ public static class RcMeshDetails
                     continue;
                 }
 
-                var d   = Dist2(c, vu);
-                var tol = 0.001f;
+                var         d         = Dist2(c, vu);
+                const float TOLERANCE = 0.001f;
 
-                if (d > r * (1 + tol))
+                if (d > r * (1 + TOLERANCE))
                 {
                     // Outside current circumcircle, skip.
                 }
-                else if (d < r * (1 - tol))
+                else if (d < r * (1 - TOLERANCE))
                 {
                     // Inside safe circumcircle, update circle.
                     pt = u;
@@ -570,9 +560,9 @@ public static class RcMeshDetails
         List<int> tris
     )
     {
-        var       nfaces   = 0;
-        var       maxEdges = npts * 10;
-        List<int> edges    = [with(64)];
+        var nfaces   = 0;
+        var maxEdges = npts * 10;
+        var edges    = new List<int>(64);
         for (int i = 0, j = nhull - 1; i < nhull; j = i++)
             AddEdge(ctx, edges, maxEdges, hull[j], hull[i], EV_HULL, EV_UNDEF);
 
@@ -638,10 +628,10 @@ public static class RcMeshDetails
             if (tris[t + 0] == -1 || tris[t + 1] == -1 || tris[t + 2] == -1)
             {
                 Console.Error.WriteLine($"delaunayHull: Removing dangling face {i} [{tris[t]},{tris[t + 1]},{tris[t + 2]}]");
-                tris[t + 0] = tris[tris.Count - 4];
-                tris[t + 1] = tris[tris.Count - 3];
-                tris[t + 2] = tris[tris.Count - 2];
-                tris[t + 3] = tris[tris.Count - 1];
+                tris[t + 0] = tris[^4];
+                tris[t + 1] = tris[^3];
+                tris[t + 2] = tris[^2];
+                tris[t + 3] = tris[^1];
                 tris.RemoveAt(tris.Count - 1);
                 tris.RemoveAt(tris.Count - 1);
                 tris.RemoveAt(tris.Count - 1);
@@ -743,20 +733,22 @@ public static class RcMeshDetails
             var dleft   = Dist2(verts, cvleft,  nvleft)  + Dist2(verts, nvleft, cvright);
             var dright  = Dist2(verts, cvright, nvright) + Dist2(verts, cvleft, nvright);
 
+            tris.Add(hull[left]);
+            tris.Add
+            (
+                hull[dleft < dright ?
+                         nleft :
+                         nright]
+            );
+            tris.Add(hull[right]);
+            tris.Add(0);
+
             if (dleft < dright)
             {
-                tris.Add(hull[left]);
-                tris.Add(hull[nleft]);
-                tris.Add(hull[right]);
-                tris.Add(0);
                 left = nleft;
             }
             else
             {
-                tris.Add(hull[left]);
-                tris.Add(hull[nright]);
-                tris.Add(hull[right]);
-                tris.Add(0);
                 right = nright;
             }
         }
@@ -795,6 +787,7 @@ public static class RcMeshDetails
         const int MAX_VERTS_PER_EDGE = 32;
         var       edge               = new float[(MAX_VERTS_PER_EDGE + 1) * 3];
         var       hull               = new int[MAX_VERTS];
+        Span<int> idx                = stackalloc int[MAX_VERTS_PER_EDGE];
         var       nhull              = 0;
 
         var nverts = nin;
@@ -875,7 +868,6 @@ public static class RcMeshDetails
                 }
 
                 // Simplify samples.
-                var idx = new int[MAX_VERTS_PER_EDGE];
                 idx[0] = 0;
                 idx[1] = nn;
                 var nidx = 2;
@@ -980,10 +972,7 @@ public static class RcMeshDetails
             for (var z = z0; z < z1; ++z)
             for (var x = x0; x < x1; ++x)
             {
-                var pt = new RcVec3f();
-                pt.X = x                 * sampleDist;
-                pt.Y = (bmax.Y + bmin.Y) * 0.5f;
-                pt.Z = z                 * sampleDist;
+                var pt = new RcVec3f(x * sampleDist, (bmax.Y + bmin.Y) * 0.5f, z * sampleDist);
 
                 // Make sure the samples are not too close to the edges.
                 if (DistToPoly(nin, @in, pt) > -sampleDist / 2)
@@ -1016,12 +1005,14 @@ public static class RcMeshDetails
                     if (samples[s + 3] != 0)
                         continue; // skip added.
 
-                    var pt = new RcVec3f();
                     // The sample location is jittered to get rid of some bad triangulations
                     // which are cause by symmetrical data from the grid structure.
-                    pt.X = (samples[s + 0] * sampleDist) + (GetJitterX(i) * cs * 0.1f);
-                    pt.Y = samples[s + 1] * chf.ch;
-                    pt.Z = (samples[s + 2] * sampleDist) + (GetJitterY(i) * cs * 0.1f);
+                    var pt = new RcVec3f
+                    (
+                        (samples[s + 0] * sampleDist) + (GetJitterX(i) * cs * 0.1f),
+                        samples[s + 1] * chf.ch,
+                        (samples[s + 2] * sampleDist) + (GetJitterY(i) * cs * 0.1f)
+                    );
 
                     if (tris.Count == 0)
                         continue;
@@ -1201,13 +1192,13 @@ public static class RcMeshDetails
                 break;
             }
 
-            ci = array[array.Count - 1];
+            ci = array[^1];
             array.RemoveAt(array.Count - 1);
 
-            cy = array[array.Count - 1];
+            cy = array[^1];
             array.RemoveAt(array.Count - 1);
 
-            cx = array[array.Count - 1];
+            cx = array[^1];
             array.RemoveAt(array.Count - 1);
 
             // Check if close to center of the polygon.
@@ -1393,8 +1384,8 @@ public static class RcMeshDetails
 
             if (head >= RETRACT_SIZE)
             {
-                head  = 0;
-                queue = queue.GetRange(RETRACT_SIZE * 3, queue.Count - (RETRACT_SIZE * 3));
+                head = 0;
+                queue.RemoveRange(0, RETRACT_SIZE * 3);
             }
 
             ref var cs = ref chf.spans[ci];
@@ -1450,14 +1441,14 @@ public static class RcMeshDetails
         var borderSize         = mesh.borderSize;
         var heightSearchRadius = (int)Math.Max(1, MathF.Ceiling(mesh.maxEdgeError));
 
-        List<int> edges      = [with(64)];
-        List<int> tris       = [with(512)];
-        List<int> arr        = [with(512)];
-        List<int> samples    = [with(512)];
-        var       verts      = new float[256 * 3];
-        var       hp         = new RcHeightPatch();
-        var       nPolyVerts = 0;
-        int       maxhw      = 0, maxhh = 0;
+        var edges      = new List<int>(64);
+        var tris       = new List<int>(512);
+        var arr        = new List<int>(512);
+        var samples    = new List<int>(512);
+        var verts      = new float[256 * 3];
+        var hp         = new RcHeightPatch();
+        var nPolyVerts = 0;
+        int maxhw      = 0, maxhh = 0;
 
         var bounds = new int[mesh.npolys * 4];
         var poly   = new float[nvp       * 3];
@@ -1580,46 +1571,22 @@ public static class RcMeshDetails
             // Store vertices, allocate more memory if necessary.
             if (dmesh.nverts + nverts > vcap)
             {
-                while (dmesh.nverts + nverts > vcap)
-                    vcap += 256;
-
-                var newv = new float[vcap * 3];
-                if (dmesh.nverts != 0)
-                    RcArrays.Copy(dmesh.verts, 0, newv, 0, 3 * dmesh.nverts);
-
-                dmesh.verts = newv;
+                vcap = Math.Max(vcap * 2, dmesh.nverts + nverts);
+                Array.Resize(ref dmesh.verts, vcap * 3);
             }
 
-            for (var j = 0; j < nverts; ++j)
-            {
-                dmesh.verts[(dmesh.nverts * 3) + 0] = verts[(j * 3) + 0];
-                dmesh.verts[(dmesh.nverts * 3) + 1] = verts[(j * 3) + 1];
-                dmesh.verts[(dmesh.nverts * 3) + 2] = verts[(j * 3) + 2];
-                dmesh.nverts++;
-            }
+            Array.Copy(verts, 0, dmesh.verts, dmesh.nverts * 3, nverts * 3);
+            dmesh.nverts += nverts;
 
             // Store triangles, allocate more memory if necessary.
             if (dmesh.ntris + ntris > tcap)
             {
-                while (dmesh.ntris + ntris > tcap)
-                    tcap += 256;
-
-                var newt = new int[tcap * 4];
-                if (dmesh.ntris != 0)
-                    RcArrays.Copy(dmesh.tris, 0, newt, 0, 4 * dmesh.ntris);
-
-                dmesh.tris = newt;
+                tcap = Math.Max(tcap * 2, dmesh.ntris + ntris);
+                Array.Resize(ref dmesh.tris, tcap * 4);
             }
 
-            for (var j = 0; j < ntris; ++j)
-            {
-                var t = j * 4;
-                dmesh.tris[(dmesh.ntris * 4) + 0] = tris[t + 0];
-                dmesh.tris[(dmesh.ntris * 4) + 1] = tris[t + 1];
-                dmesh.tris[(dmesh.ntris * 4) + 2] = tris[t + 2];
-                dmesh.tris[(dmesh.ntris * 4) + 3] = tris[t + 3];
-                dmesh.ntris++;
-            }
+            tris.CopyTo(0, dmesh.tris, dmesh.ntris * 4, ntris * 4);
+            dmesh.ntris += ntris;
         }
 
         return dmesh;

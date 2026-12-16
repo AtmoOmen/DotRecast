@@ -10,7 +10,6 @@ namespace DotRecast.Detour.Extras.Jumplink;
 public class DtJumpLinkBuilder
 {
     private readonly DtEdgeExtractor        edgeExtractor      = new();
-    private readonly DtEdgeSamplerFactory   edgeSamplerFactory = new();
     private readonly DtNavMeshGroundSampler groundSampler      = new();
     private readonly DtTrajectorySampler    trajectorySampler  = new();
     private readonly DtJumpSegmentBuilder   jumpSegmentBuilder = new();
@@ -38,31 +37,55 @@ public class DtJumpLinkBuilder
 
         for (var tile = 0; tile < results.Count; tile++)
         {
-            var edges = this.edges[tile];
-            foreach (var edge in edges)
-                links.AddRange(ProcessEdge(acfg, results[tile], type, edge));
+            var tileEdges = edges[tile];
+
+            if (tileEdges.Length == 0)
+            {
+                continue;
+            }
+
+            var query = GetGroundQuery(acfg, results[tile]);
+
+            if (query == null)
+            {
+                continue;
+            }
+
+            foreach (var edge in tileEdges)
+            {
+                var sampler     = DtEdgeSamplerFactory.Get(acfg, type, edge);
+                var start       = sampler.start;
+                var lengthSq    = RcVec.Dist2DSqr(start.p, start.q);
+                var minLengthSq = 4 * acfg.agentRadius * acfg.agentRadius;
+
+                if (lengthSq < minLengthSq)
+                {
+                    // 插值舍入可能改变临界长度，用实际采样点的包围盒判断上界。
+                    var count = Math.Max(2, (int)MathF.Ceiling(MathF.Sqrt(lengthSq) / acfg.cellSize));
+                    var min   = RcVec3f.Min(start.p, start.q);
+                    var max   = RcVec3f.Max(start.p, start.q);
+
+                    for (var i = 1; i < count - 1; ++i)
+                    {
+                        var point = RcVec3f.Lerp(start.p, start.q, i / (float)(count - 1));
+                        min = RcVec3f.Min(min, point);
+                        max = RcVec3f.Max(max, point);
+                    }
+
+                    if (RcVec.Dist2DSqr(min, max) < minLengthSq)
+                    {
+                        continue;
+                    }
+                }
+
+                groundSampler.Sample(acfg, sampler, query);
+                trajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler);
+                var segments = jumpSegmentBuilder.Build(acfg, sampler);
+                BuildJumpLinks(acfg, sampler, segments, links);
+            }
         }
 
         return links;
-    }
-
-    private List<DtJumpLink> ProcessEdge
-    (
-        DtJumpLinkBuilderConfig acfg,
-        RcBuilderResult         result,
-        DtJumpLinkType          type,
-        DtJumpEdge              edge
-    )
-    {
-        var es           = edgeSamplerFactory.Get(acfg, type, edge);
-        var navMeshQuery = GetGroundQuery(acfg, result);
-        if (navMeshQuery == null)
-            return [];
-
-        groundSampler.Sample(acfg, es, navMeshQuery);
-        trajectorySampler.Sample(acfg, result.SolidHeightfiled, es);
-        var jumpSegments = jumpSegmentBuilder.Build(acfg, es);
-        return BuildJumpLinks(acfg, es, jumpSegments);
     }
 
     private DtNavMeshQuery GetGroundQuery
@@ -83,15 +106,14 @@ public class DtJumpLinkBuilder
     }
 
 
-    private static List<DtJumpLink> BuildJumpLinks
+    private static void BuildJumpLinks
     (
         DtJumpLinkBuilderConfig acfg,
         DtEdgeSampler           es,
-        DtJumpSegment[]         jumpSegments
+        DtJumpSegment[]         jumpSegments,
+        List<DtJumpLink>        links
     )
     {
-        var links = new List<DtJumpLink>();
-
         foreach (var js in jumpSegments)
         {
             var sp  = es.start.gsamples[js.startSample].p;
@@ -126,8 +148,6 @@ public class DtJumpLinkBuilder
                 }
             }
         }
-
-        return links;
     }
 
     public List<DtJumpEdge[]> GetEdges() =>
