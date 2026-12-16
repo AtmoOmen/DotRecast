@@ -979,17 +979,15 @@ public static class RcContours
         if (cset.conts.Count > 0)
         {
             // Calculate winding of all polygons.
-            var winding = new int[cset.conts.Count];
-            var nholes  = 0;
+            var areas  = new int[cset.conts.Count];
+            var nholes = 0;
 
             for (var i = 0; i < cset.conts.Count; ++i)
             {
                 var cont = cset.conts[i];
                 // If the contour is wound backwards, it is a hole.
-                winding[i] = CalcAreaOfPolygon2D(cont.verts, cont.nverts) < 0 ?
-                                 -1 :
-                                 1;
-                if (winding[i] < 0)
+                areas[i] = CalcAreaOfPolygon2D(cont.verts, cont.nverts);
+                if (areas[i] < 0)
                     nholes++;
             }
 
@@ -997,8 +995,9 @@ public static class RcContours
             {
                 // Collect outline contour and holes contours per region.
                 // We assume that there is one outline and multiple holes.
-                var nregions = chf.maxRegions + 1;
-                var regions  = new RcContourRegion[nregions];
+                var nregions     = chf.maxRegions + 1;
+                var regions      = new RcContourRegion[nregions];
+                var outlineAreas = new int[nregions];
                 for (var i = 0; i < nregions; i++)
                     regions[i] = new RcContourRegion();
 
@@ -1006,18 +1005,23 @@ public static class RcContours
                 {
                     var cont = cset.conts[i];
 
-                    // Positively would contours are outlines, negative holes.
-                    if (winding[i] > 0)
+                    // Positively wound contours are outlines, negative holes.
+                    if (areas[i] >= 0)
                     {
                         if (regions[cont.reg].outline != null)
                         {
-                            throw new Exception
-                            (
-                                "rcBuildContours: Multiple outlines for region " + cont.reg + "."
-                            );
+                            ctx.Warn("rcBuildContours: Multiple outlines for region " + cont.reg + ".");
+                            if (areas[i] > outlineAreas[cont.reg])
+                            {
+                                regions[cont.reg].outline = cont;
+                                outlineAreas[cont.reg]    = areas[i];
+                            }
                         }
-
-                        regions[cont.reg].outline = cont;
+                        else
+                        {
+                            regions[cont.reg].outline = cont;
+                            outlineAreas[cont.reg]    = areas[i];
+                        }
                     }
                     else
                         regions[cont.reg].nholes++;
@@ -1037,7 +1041,7 @@ public static class RcContours
                 {
                     var cont = cset.conts[i];
                     var reg  = regions[cont.reg];
-                    if (winding[i] < 0)
+                    if (areas[i] < 0)
                         reg.holes[reg.nholes++].contour = cont;
                 }
 
@@ -1053,9 +1057,9 @@ public static class RcContours
                     else
                     {
                         // The region does not have an outline.
-                        // This can happen if the contour becaomes selfoverlapping because of
+                        // This can happen if the contour becomes selfoverlapping because of
                         // too aggressive simplification settings.
-                        throw new Exception("rcBuildContours: Bad outline for region " + i + ", contour simplification is likely too aggressive.");
+                        ctx.Warn("rcBuildContours: Bad outline for region " + i + ", contour simplification is likely too aggressive.");
                     }
                 }
             }
