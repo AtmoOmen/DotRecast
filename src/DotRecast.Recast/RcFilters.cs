@@ -113,102 +113,92 @@ public static class RcFilters
 
         var xSize = heightfield.width;
         var zSize = heightfield.height;
+        var spans = heightfield.spans;
+        var pool  = heightfield.spanPool;
 
         // Mark spans that are adjacent to a ledge as unwalkable..
         for (var z = 0; z < zSize; ++z)
-        for (var x = 0; x < xSize; ++x)
-        for (var spanIndex = heightfield.spans[x + (z * xSize)]; spanIndex != 0; spanIndex = heightfield.Span(spanIndex).next)
         {
-            // Skip non-walkable spans.
-            ref var span = ref heightfield.Span(spanIndex);
-            if (span.area == RC_NULL_AREA)
-                continue;
+            var rowBase = z * xSize;
 
-            var floor = span.smax;
-            var ceiling = span.next != 0 ?
-                              heightfield.Span(span.next).smin :
-                              RC_SPAN_MAX_HEIGHT;
-
-            // The difference between this walkable area and the lowest neighbor walkable area.
-            // This is the difference between the current span and all neighbor spans that have
-            // enough space for an agent to move between, but not accounting at all for surface slope.
-            var lowestNeighborFloorDifference = RC_SPAN_MAX_HEIGHT;
-
-            // Min and max height of accessible neighbours.
-            var lowestTraversableNeighborFloor  = span.smax;
-            var highestTraversableNeighborFloor = span.smax;
-
-            for (var direction = 0; direction < 4; ++direction)
+            for (var x = 0; x < xSize; ++x)
+            for (var spanIndex = spans[x + rowBase]; spanIndex != 0; spanIndex = pool.Span(spanIndex).next)
             {
-                var neighborX = x + GetDirOffsetX(direction);
-                var neighborZ = z + GetDirOffsetY(direction);
+                // Skip non-walkable spans.
+                ref var span = ref pool.Span(spanIndex);
 
-                // Skip neighbours which are out of bounds.
-                if (neighborX < 0 || neighborZ < 0 || neighborX >= xSize || neighborZ >= zSize)
+                if (span.area == RC_NULL_AREA)
+                    continue;
+
+                var floor = span.smax;
+                var ceiling = span.next != 0 ?
+                                  pool.Span(span.next).smin :
+                                  RC_SPAN_MAX_HEIGHT;
+
+                var lowestNeighborFloorDifference   = RC_SPAN_MAX_HEIGHT;
+                var lowestTraversableNeighborFloor  = floor;
+                var highestTraversableNeighborFloor = floor;
+
+                for (var direction = 0; direction < 4; ++direction)
                 {
-                    lowestNeighborFloorDifference = -walkableClimb - 1;
-                    break;
-                }
+                    var neighborX = x + GetDirOffsetX(direction);
+                    var neighborZ = z + GetDirOffsetY(direction);
 
-                var neighborSpanIndex = heightfield.spans[neighborX + (neighborZ * xSize)];
-
-                // The most we can step down to the neighbor is the walkableClimb distance.
-                // Start with the area under the neighbor span                            
-                var neighborCeiling = neighborSpanIndex != 0 ?
-                                          heightfield.Span(neighborSpanIndex).smin :
-                                          RC_SPAN_MAX_HEIGHT;
-
-                // Skip neightbour if the gap between the spans is too small.
-                if (Math.Min(ceiling, neighborCeiling) - floor >= walkableHeight)
-                {
-                    lowestNeighborFloorDifference = -walkableClimb - 1;
-                    break;
-                }
-
-                // For each span in the neighboring column...
-                for (; neighborSpanIndex != 0; neighborSpanIndex = heightfield.Span(neighborSpanIndex).next)
-                {
-                    ref var neighborSpan  = ref heightfield.Span(neighborSpanIndex);
-                    var     neighborFloor = neighborSpan.smax;
-                    neighborCeiling = neighborSpan.next != 0 ?
-                                          heightfield.Span(neighborSpan.next).smin :
-                                          RC_SPAN_MAX_HEIGHT;
-
-                    // Only consider neighboring areas that have enough overlap to be potentially traversable.
-                    if (Math.Min(ceiling, neighborCeiling) - Math.Max(floor, neighborFloor) < walkableHeight)
+                    if (neighborX < 0      ||
+                        neighborZ < 0      ||
+                        neighborX >= xSize ||
+                        neighborZ >= zSize)
                     {
-                        // No space to traverse between them.
-                        continue;
-                    }
-
-                    var neighborFloorDifference = neighborFloor - floor;
-                    lowestNeighborFloorDifference = Math.Min(lowestNeighborFloorDifference, neighborFloorDifference);
-
-                    // Find min/max accessible neighbor height.
-                    // Only consider neighbors that are at most walkableClimb away.
-                    if (MathF.Abs(neighborFloorDifference) <= walkableClimb)
-                    {
-                        // There is space to move to the neighbor cell and the slope isn't too much.
-                        lowestTraversableNeighborFloor  = Math.Min(lowestTraversableNeighborFloor, neighborFloor);
-                        highestTraversableNeighborFloor = Math.Max(highestTraversableNeighborFloor, neighborFloor);
-                    }
-                    else if (neighborFloorDifference < -walkableClimb)
-                    {
-                        // We already know this will be considered a ledge span so we can early-out
+                        lowestNeighborFloorDifference = -walkableClimb - 1;
                         break;
                     }
-                }
-            }
 
-            // The current span is close to a ledge if the magnitude of the drop to any neighbour span is greater than the walkableClimb distance.
-            // That is, there is a gap that is large enough to let an agent move between them, but the drop (surface slope) is too large to allow it.
-            // (If this is the case, then biggestNeighborStepDown will be negative, so compare against the negative walkableClimb as a means of checking
-            // the magnitude of the delta)
-            if (lowestNeighborFloorDifference < -walkableClimb)
-                span.area = RC_NULL_AREA;
-            // If the difference between all neighbor floors is too large, this is a steep slope, so mark the span as an unwalkable ledge.
-            else if (highestTraversableNeighborFloor - lowestTraversableNeighborFloor > walkableClimb)
-                span.area = RC_NULL_AREA;
+                    var neighborSpanIndex = spans[neighborX + (neighborZ * xSize)];
+                    var neighborCeiling = neighborSpanIndex != 0 ?
+                                              pool.Span(neighborSpanIndex).smin :
+                                              RC_SPAN_MAX_HEIGHT;
+
+                    if (Math.Min(ceiling, neighborCeiling) - floor >= walkableHeight)
+                    {
+                        lowestNeighborFloorDifference = -walkableClimb - 1;
+                        break;
+                    }
+
+                    for (; neighborSpanIndex != 0; neighborSpanIndex = pool.Span(neighborSpanIndex).next)
+                    {
+                        ref var neighborSpan  = ref pool.Span(neighborSpanIndex);
+                        var     neighborFloor = neighborSpan.smax;
+
+                        if (neighborFloor >= ceiling)
+                            break;
+
+                        neighborCeiling = neighborSpan.next != 0 ?
+                                              pool.Span(neighborSpan.next).smin :
+                                              RC_SPAN_MAX_HEIGHT;
+
+                        if (Math.Min(ceiling, neighborCeiling) - Math.Max(floor, neighborFloor) < walkableHeight)
+                            continue;
+
+                        var neighborFloorDifference = neighborFloor - floor;
+                        lowestNeighborFloorDifference = Math.Min(lowestNeighborFloorDifference, neighborFloorDifference);
+
+                        if (Math.Abs(neighborFloorDifference) <= walkableClimb)
+                        {
+                            lowestTraversableNeighborFloor  = Math.Min(lowestTraversableNeighborFloor, neighborFloor);
+                            highestTraversableNeighborFloor = Math.Max(highestTraversableNeighborFloor, neighborFloor);
+                        }
+                        else if (neighborFloorDifference < -walkableClimb)
+                            break;
+                    }
+
+                    if (lowestNeighborFloorDifference < -walkableClimb)
+                        break;
+                }
+
+                if (lowestNeighborFloorDifference                                    < -walkableClimb ||
+                    highestTraversableNeighborFloor - lowestTraversableNeighborFloor > walkableClimb)
+                    span.area = RC_NULL_AREA;
+            }
         }
     }
 

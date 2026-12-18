@@ -110,10 +110,13 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
             int                count
         )
         {
+            var navMesh   = navMeshQuery.GetAttachedNavMesh();
+            var tilePolys = tile.data.polys;
+
             for (var i = 0; i < count; ++i)
             {
-                if (navMeshQuery.GetPolyHeight(polyRefs[i], position, out var candidate).Succeeded() &&
-                    candidate > height                                                               &&
+                if (navMesh.GetPolyHeight(tile, tilePolys[polys[i]], position, out var candidate) &&
+                    candidate > height                                                            &&
                     candidate < ceiling)
                 {
                     height = candidate;

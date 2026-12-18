@@ -19,6 +19,7 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Buffers;
 using DotRecast.Core;
 using DotRecast.Core.Collections.Extensions;
 using DotRecast.Core.Numerics;
@@ -52,176 +53,183 @@ public static class RcAreas
         RcCompactHeightfield compactHeightfield
     )
     {
-        var xSize   = compactHeightfield.width;
-        var zSize   = compactHeightfield.height;
-        var zStride = xSize; // For readability
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
 
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
 
-        var distanceToBoundary = new int[compactHeightfield.spanCount];
-        Array.Fill(distanceToBoundary, 255);
+        var distanceToBoundary = ArrayPool<int>.Shared.Rent(compactHeightfield.spanCount);
 
-        // Mark boundary cells.
-        for (var z = 0; z < zSize; ++z)
-        for (var x = 0; x < xSize; ++x)
+        try
         {
-            ref var cell = ref compactHeightfield.cells[x + (z * zStride)];
+            Array.Fill(distanceToBoundary, 255, 0, compactHeightfield.spanCount);
 
-            for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
-                if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA)
-                    distanceToBoundary[spanIndex] = 0;
-                else
+            // Mark boundary cells.
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+                    if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA)
+                        distanceToBoundary[spanIndex] = 0;
+                    else
+                    {
+                        ref var span = ref compactHeightfield.spans[spanIndex];
+
+                        // Check that there is a non-null adjacent span in each of the 4 cardinal directions.
+                        var neighborCount = 0;
+
+                        for (var direction = 0; direction < 4; ++direction)
+                        {
+                            var neighborConnection = GetCon(span, direction);
+                            if (neighborConnection == RC_NOT_CONNECTED)
+                                break;
+
+                            var neighborX         = x                                                               + GetDirOffsetX(direction);
+                            var neighborZ         = z                                                               + GetDirOffsetY(direction);
+                            var neighborSpanIndex = compactHeightfield.cells[neighborX + (neighborZ * xSize)].index + GetCon(span, direction);
+                            if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
+                                break;
+
+                            neighborCount++;
+                        }
+
+                        // At least one missing neighbour, so this is a boundary cell.
+                        if (neighborCount != 4)
+                            distanceToBoundary[spanIndex] = 0;
+                    }
+            }
+
+            int newDistance;
+
+            // Pass 1
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
+                var     maxSpanIndex = cell.index + cell.count;
+
+                for (var spanIndex = cell.index; spanIndex < maxSpanIndex; ++spanIndex)
                 {
                     ref var span = ref compactHeightfield.spans[spanIndex];
 
-                    // Check that there is a non-null adjacent span in each of the 4 cardinal directions.
-                    var neighborCount = 0;
-
-                    for (var direction = 0; direction < 4; ++direction)
+                    if (GetCon(span, 0) != RC_NOT_CONNECTED)
                     {
-                        var neighborConnection = GetCon(span, direction);
-                        if (neighborConnection == RC_NOT_CONNECTED)
-                            break;
-
-                        var neighborX         = x                                                                 + GetDirOffsetX(direction);
-                        var neighborZ         = z                                                                 + GetDirOffsetY(direction);
-                        var neighborSpanIndex = compactHeightfield.cells[neighborX + (neighborZ * zStride)].index + GetCon(span, direction);
-                        if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
-                            break;
-
-                        neighborCount++;
-                    }
-
-                    // At least one missing neighbour, so this is a boundary cell.
-                    if (neighborCount != 4)
-                        distanceToBoundary[spanIndex] = 0;
-                }
-        }
-
-        int newDistance;
-
-        // Pass 1
-        for (var z = 0; z < zSize; ++z)
-        for (var x = 0; x < xSize; ++x)
-        {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
-            var     maxSpanIndex = cell.index + cell.count;
-
-            for (var spanIndex = cell.index; spanIndex < maxSpanIndex; ++spanIndex)
-            {
-                ref var span = ref compactHeightfield.spans[spanIndex];
-
-                if (GetCon(span, 0) != RC_NOT_CONNECTED)
-                {
-                    // (-1,0)
-                    var     aX     = x                                                 + GetDirOffsetX(0);
-                    var     aY     = z                                                 + GetDirOffsetY(0);
-                    var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 0);
-                    ref var aSpan  = ref compactHeightfield.spans[aIndex];
-                    newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
-                    if (newDistance < distanceToBoundary[spanIndex])
-                        distanceToBoundary[spanIndex] = newDistance;
-
-                    // (-1,-1)
-                    if (GetCon(aSpan, 3) != RC_NOT_CONNECTED)
-                    {
-                        var bX     = aX                                                + GetDirOffsetX(3);
-                        var bY     = aY                                                + GetDirOffsetY(3);
-                        var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 3);
-                        newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                        // (-1,0)
+                        var     aX     = x                                                 + GetDirOffsetX(0);
+                        var     aY     = z                                                 + GetDirOffsetY(0);
+                        var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 0);
+                        ref var aSpan  = ref compactHeightfield.spans[aIndex];
+                        newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
                         if (newDistance < distanceToBoundary[spanIndex])
                             distanceToBoundary[spanIndex] = newDistance;
+
+                        // (-1,-1)
+                        if (GetCon(aSpan, 3) != RC_NOT_CONNECTED)
+                        {
+                            var bX     = aX                                                + GetDirOffsetX(3);
+                            var bY     = aY                                                + GetDirOffsetY(3);
+                            var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 3);
+                            newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                            if (newDistance < distanceToBoundary[spanIndex])
+                                distanceToBoundary[spanIndex] = newDistance;
+                        }
                     }
-                }
 
-                if (GetCon(span, 3) != RC_NOT_CONNECTED)
-                {
-                    // (0,-1)
-                    var     aX     = x                                                 + GetDirOffsetX(3);
-                    var     aY     = z                                                 + GetDirOffsetY(3);
-                    var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 3);
-                    ref var aSpan  = ref compactHeightfield.spans[aIndex];
-                    newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
-                    if (newDistance < distanceToBoundary[spanIndex])
-                        distanceToBoundary[spanIndex] = newDistance;
-
-                    // (1,-1)
-                    if (GetCon(aSpan, 2) != RC_NOT_CONNECTED)
+                    if (GetCon(span, 3) != RC_NOT_CONNECTED)
                     {
-                        var bX     = aX                                                + GetDirOffsetX(2);
-                        var bY     = aY                                                + GetDirOffsetY(2);
-                        var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 2);
-                        newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                        // (0,-1)
+                        var     aX     = x                                                 + GetDirOffsetX(3);
+                        var     aY     = z                                                 + GetDirOffsetY(3);
+                        var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 3);
+                        ref var aSpan  = ref compactHeightfield.spans[aIndex];
+                        newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
                         if (newDistance < distanceToBoundary[spanIndex])
                             distanceToBoundary[spanIndex] = newDistance;
+
+                        // (1,-1)
+                        if (GetCon(aSpan, 2) != RC_NOT_CONNECTED)
+                        {
+                            var bX     = aX                                                + GetDirOffsetX(2);
+                            var bY     = aY                                                + GetDirOffsetY(2);
+                            var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 2);
+                            newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                            if (newDistance < distanceToBoundary[spanIndex])
+                                distanceToBoundary[spanIndex] = newDistance;
+                        }
                     }
                 }
             }
-        }
 
-        // Pass 2
-        for (var z = zSize - 1; z >= 0; --z)
-        for (var x = xSize - 1; x >= 0; --x)
-        {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
-            var     maxSpanIndex = cell.index + cell.count;
-
-            for (var i = cell.index; i < maxSpanIndex; ++i)
+            // Pass 2
+            for (var z = zSize - 1; z >= 0; --z)
+            for (var x = xSize - 1; x >= 0; --x)
             {
-                ref var span = ref compactHeightfield.spans[i];
+                ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
+                var     maxSpanIndex = cell.index + cell.count;
 
-                if (GetCon(span, 2) != RC_NOT_CONNECTED)
+                for (var i = cell.index; i < maxSpanIndex; ++i)
                 {
-                    // (1,0)
-                    var     aX     = x                                                 + GetDirOffsetX(2);
-                    var     aY     = z                                                 + GetDirOffsetY(2);
-                    var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 2);
-                    ref var aSpan  = ref compactHeightfield.spans[aIndex];
-                    newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
-                    if (newDistance < distanceToBoundary[i])
-                        distanceToBoundary[i] = newDistance;
+                    ref var span = ref compactHeightfield.spans[i];
 
-                    // (1,1)
-                    if (GetCon(aSpan, 1) != RC_NOT_CONNECTED)
+                    if (GetCon(span, 2) != RC_NOT_CONNECTED)
                     {
-                        var bX     = aX                                                + GetDirOffsetX(1);
-                        var bY     = aY                                                + GetDirOffsetY(1);
-                        var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 1);
-                        newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                        // (1,0)
+                        var     aX     = x                                                 + GetDirOffsetX(2);
+                        var     aY     = z                                                 + GetDirOffsetY(2);
+                        var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 2);
+                        ref var aSpan  = ref compactHeightfield.spans[aIndex];
+                        newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
                         if (newDistance < distanceToBoundary[i])
                             distanceToBoundary[i] = newDistance;
+
+                        // (1,1)
+                        if (GetCon(aSpan, 1) != RC_NOT_CONNECTED)
+                        {
+                            var bX     = aX                                                + GetDirOffsetX(1);
+                            var bY     = aY                                                + GetDirOffsetY(1);
+                            var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 1);
+                            newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                            if (newDistance < distanceToBoundary[i])
+                                distanceToBoundary[i] = newDistance;
+                        }
                     }
-                }
 
-                if (GetCon(span, 1) != RC_NOT_CONNECTED)
-                {
-                    // (0,1)
-                    var     aX     = x                                                 + GetDirOffsetX(1);
-                    var     aY     = z                                                 + GetDirOffsetY(1);
-                    var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 1);
-                    ref var aSpan  = ref compactHeightfield.spans[aIndex];
-                    newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
-                    if (newDistance < distanceToBoundary[i])
-                        distanceToBoundary[i] = newDistance;
-
-                    // (-1,1)
-                    if (GetCon(aSpan, 0) != RC_NOT_CONNECTED)
+                    if (GetCon(span, 1) != RC_NOT_CONNECTED)
                     {
-                        var bX     = aX                                                + GetDirOffsetX(0);
-                        var bY     = aY                                                + GetDirOffsetY(0);
-                        var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 0);
-                        newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                        // (0,1)
+                        var     aX     = x                                                 + GetDirOffsetX(1);
+                        var     aY     = z                                                 + GetDirOffsetY(1);
+                        var     aIndex = compactHeightfield.cells[aX + (aY * xSize)].index + GetCon(span, 1);
+                        ref var aSpan  = ref compactHeightfield.spans[aIndex];
+                        newDistance = Math.Min(distanceToBoundary[aIndex] + 2, 255);
                         if (newDistance < distanceToBoundary[i])
                             distanceToBoundary[i] = newDistance;
+
+                        // (-1,1)
+                        if (GetCon(aSpan, 0) != RC_NOT_CONNECTED)
+                        {
+                            var bX     = aX                                                + GetDirOffsetX(0);
+                            var bY     = aY                                                + GetDirOffsetY(0);
+                            var bIndex = compactHeightfield.cells[bX + (bY * xSize)].index + GetCon(aSpan, 0);
+                            newDistance = Math.Min(distanceToBoundary[bIndex] + 3, 255);
+                            if (newDistance < distanceToBoundary[i])
+                                distanceToBoundary[i] = newDistance;
+                        }
                     }
                 }
             }
-        }
 
-        var minBoundaryDistance = erosionRadius * 2;
-        for (var spanIndex = 0; spanIndex < compactHeightfield.spanCount; ++spanIndex)
-            if (distanceToBoundary[spanIndex] < minBoundaryDistance)
-                compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
+            var minBoundaryDistance = erosionRadius * 2;
+            for (var spanIndex = 0; spanIndex < compactHeightfield.spanCount; ++spanIndex)
+                if (distanceToBoundary[spanIndex] < minBoundaryDistance)
+                    compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(distanceToBoundary);
+        }
     }
 
     /// Applies a median filter to walkable area types (based on area id), removing noise.
@@ -241,9 +249,8 @@ public static class RcAreas
         RcCompactHeightfield compactHeightfield
     )
     {
-        var xSize   = compactHeightfield.width;
-        var zSize   = compactHeightfield.height;
-        var zStride = xSize; // For readability
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
 
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_MEDIAN_AREA);
 
@@ -252,7 +259,7 @@ public static class RcAreas
         for (var z = 0; z < zSize; ++z)
         for (var x = 0; x < xSize; ++x)
         {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
+            ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
             var     maxSpanIndex = cell.index + cell.count;
 
             for (var spanIndex = cell.index; spanIndex < maxSpanIndex; ++spanIndex)
@@ -274,9 +281,9 @@ public static class RcAreas
                     if (GetCon(span, dir) == RC_NOT_CONNECTED)
                         continue;
 
-                    var aX     = x                                                   + GetDirOffsetX(dir);
-                    var aZ     = z                                                   + GetDirOffsetY(dir);
-                    var aIndex = compactHeightfield.cells[aX + (aZ * zStride)].index + GetCon(span, dir);
+                    var aX     = x                                                 + GetDirOffsetX(dir);
+                    var aZ     = z                                                 + GetDirOffsetY(dir);
+                    var aIndex = compactHeightfield.cells[aX + (aZ * xSize)].index + GetCon(span, dir);
                     if (compactHeightfield.areas[aIndex] != RC_NULL_AREA)
                         neighborAreas[(dir * 2) + 0] = compactHeightfield.areas[aIndex];
 
@@ -286,9 +293,9 @@ public static class RcAreas
 
                     if (neighborConnection2 != RC_NOT_CONNECTED)
                     {
-                        var bX     = aX                                                  + GetDirOffsetX(dir2);
-                        var bZ     = aZ                                                  + GetDirOffsetY(dir2);
-                        var bIndex = compactHeightfield.cells[bX + (bZ * zStride)].index + GetCon(aSpan, dir2);
+                        var bX     = aX                                                + GetDirOffsetX(dir2);
+                        var bZ     = aZ                                                + GetDirOffsetY(dir2);
+                        var bIndex = compactHeightfield.cells[bX + (bZ * xSize)].index + GetCon(aSpan, dir2);
                         if (compactHeightfield.areas[bIndex] != RC_NULL_AREA)
                             neighborAreas[(dir * 2) + 1] = compactHeightfield.areas[bIndex];
                     }
@@ -342,9 +349,8 @@ public static class RcAreas
     {
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_MARK_BOX_AREA);
 
-        var xSize   = compactHeightfield.width;
-        var zSize   = compactHeightfield.height;
-        var zStride = xSize; // For readability
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
 
         // Find the footprint of the box area in grid cell coordinates. 
         var minX = (int)((boxMinBounds[0] - compactHeightfield.bmin.X) / compactHeightfield.cs);
@@ -381,7 +387,7 @@ public static class RcAreas
         for (var z = minZ; z <= maxZ; ++z)
         for (var x = minX; x <= maxX; ++x)
         {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
+            ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
             var     maxSpanIndex = cell.index + cell.count;
 
             for (var spanIndex = cell.index; spanIndex < maxSpanIndex; ++spanIndex)
@@ -447,9 +453,8 @@ public static class RcAreas
     {
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_MARK_CONVEXPOLY_AREA);
 
-        var xSize   = compactHeightfield.width;
-        var zSize   = compactHeightfield.height;
-        var zStride = xSize; // For readability
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
 
         // Compute the bounding box of the polygon
         var bmin = verts.ToVec3();
@@ -502,7 +507,7 @@ public static class RcAreas
         for (var z = minz; z <= maxz; ++z)
         for (var x = minx; x <= maxx; ++x)
         {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
+            ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
             var     maxSpanIndex = cell.index + cell.count;
 
             for (var spanIndex = cell.index; spanIndex < maxSpanIndex; ++spanIndex)
@@ -571,9 +576,8 @@ public static class RcAreas
     {
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_MARK_CYLINDER_AREA);
 
-        var xSize   = compactHeightfield.width;
-        var zSize   = compactHeightfield.height;
-        var zStride = xSize; // For readability
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
 
         // Compute the bounding box of the cylinder
         var cylinderBBMin = new RcVec3f
@@ -629,7 +633,7 @@ public static class RcAreas
         for (var z = minz; z <= maxz; ++z)
         for (var x = minx; x <= maxx; ++x)
         {
-            ref var cell         = ref compactHeightfield.cells[x + (z * zStride)];
+            ref var cell         = ref compactHeightfield.cells[x + (z * xSize)];
             var     maxSpanIndex = cell.index + cell.count;
 
             var cellX  = compactHeightfield.bmin.X + ((x + 0.5f) * compactHeightfield.cs);
@@ -736,11 +740,10 @@ public static class RcAreas
         for (var vertIndex = 0; vertIndex < numVerts; vertIndex++)
         {
             var vertIndexA = (vertIndex + numVerts - 1) % numVerts;
-            var vertIndexB = vertIndex;
-            var vertIndexC = (vertIndex + 1) % numVerts;
+            var vertIndexC = (vertIndex            + 1) % numVerts;
 
             var vertA = verts.ToVec3(vertIndexA * 3);
-            var vertB = verts.ToVec3(vertIndexB * 3);
+            var vertB = verts.ToVec3(vertIndex  * 3);
             var vertC = verts.ToVec3(vertIndexC * 3);
 
             // From A to B on the x/z plane
@@ -802,7 +805,6 @@ public static class RcAreas
                 outVerts[(numOutVerts * 3) + 0] = vertB.X + ((-currSegmentNormX - (currSegmentDir.X * d)) * offset);
                 outVerts[(numOutVerts * 3) + 1] = vertB.Y;
                 outVerts[(numOutVerts * 3) + 2] = vertB.Z + ((-currSegmentNormZ - (currSegmentDir.Z * d)) * offset);
-                numOutVerts++;
             }
             else
             {
@@ -813,8 +815,9 @@ public static class RcAreas
                 outVerts[(numOutVerts * 3) + 0] = vertB.X - (cornerMiterX * offset);
                 outVerts[(numOutVerts * 3) + 1] = vertB.Y;
                 outVerts[(numOutVerts * 3) + 2] = vertB.Z - (cornerMiterZ * offset);
-                numOutVerts++;
             }
+
+            numOutVerts++;
         }
 
         return numOutVerts;

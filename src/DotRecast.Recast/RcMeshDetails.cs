@@ -20,6 +20,7 @@ freely, subject to the following restrictions:
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 
@@ -192,16 +193,69 @@ public static class RcMeshDetails
         int       ntris
     )
     {
-        var dmin = float.MaxValue;
+        var         triSpan  = CollectionsMarshal.AsSpan(tris);
+        var         dmin     = float.MaxValue;
+        var         px       = p.X;
+        var         pz       = p.Z;
+        const float AABB_PAD = 1e-3f;
 
         for (var i = 0; i < ntris; ++i)
         {
-            var va = verts.ToVec3(tris[(i * 4) + 0] * 3);
-            var vb = verts.ToVec3(tris[(i * 4) + 1] * 3);
-            var vc = verts.ToVec3(tris[(i * 4) + 2] * 3);
-            var d  = DistPtTri(p, va, vb, vc);
-            if (d < dmin)
-                dmin = d;
+            var t  = i              * 4;
+            var ia = triSpan[t]     * 3;
+            var ib = triSpan[t + 1] * 3;
+            var ic = triSpan[t + 2] * 3;
+
+            var ax = verts[ia];
+            var bx = verts[ib];
+            var cx = verts[ic];
+
+            if ((px < ax - AABB_PAD && px < bx - AABB_PAD && px < cx - AABB_PAD) ||
+                (px > ax + AABB_PAD && px > bx + AABB_PAD && px > cx + AABB_PAD))
+                continue;
+
+            var az = verts[ia + 2];
+            var bz = verts[ib + 2];
+            var cz = verts[ic + 2];
+
+            if ((pz < az - AABB_PAD && pz < bz - AABB_PAD && pz < cz - AABB_PAD) ||
+                (pz > az + AABB_PAD && pz > bz + AABB_PAD && pz > cz + AABB_PAD))
+                continue;
+
+            var v0x   = cx          - ax;
+            var v0z   = cz          - az;
+            var v1x   = bx          - ax;
+            var v1z   = bz          - az;
+            var v2x   = px          - ax;
+            var v2z   = pz          - az;
+            var dot00 = (v0x * v0x) + (v0z * v0z);
+            var dot01 = (v0x * v1x) + (v0z * v1z);
+            var dot02 = (v0x * v2x) + (v0z * v2z);
+            var dot11 = (v1x * v1x) + (v1z * v1z);
+            var dot12 = (v1x * v2x) + (v1z * v2z);
+
+            var invDenom = 1.0f / ((dot00 * dot11) - (dot01 * dot01));
+            var u        = ((dot11        * dot02) - (dot01 * dot12)) * invDenom;
+            var v        = ((dot00        * dot12) - (dot01 * dot02)) * invDenom;
+
+            const float EPS = 1e-4f;
+
+            if (u     >= -EPS &&
+                v     >= -EPS &&
+                u + v <= 1f + EPS)
+            {
+                var ay = verts[ia + 1];
+                var y  = ay + ((verts[ic + 1] - ay) * u) + ((verts[ib + 1] - ay) * v);
+                var d  = MathF.Abs(y - p.Y);
+
+                if (d < dmin)
+                    dmin = d;
+
+                if (u     > 1e-3f &&
+                    v     > 1e-3f &&
+                    u + v < 1f - 1e-3f)
+                    return dmin;
+            }
         }
 
         return dmin < float.MaxValue ?
@@ -627,7 +681,6 @@ public static class RcMeshDetails
 
             if (tris[t + 0] == -1 || tris[t + 1] == -1 || tris[t + 2] == -1)
             {
-                Console.Error.WriteLine($"delaunayHull: Removing dangling face {i} [{tris[t]},{tris[t + 1]},{tris[t + 2]}]");
                 tris[t + 0] = tris[^4];
                 tris[t + 1] = tris[^3];
                 tris[t + 2] = tris[^2];
@@ -1369,24 +1422,14 @@ public static class RcMeshDetails
         if (empty)
             SeedArrayWithPolyCenter(ctx, chf, meshpolys, poly, npoly, verts, bs, hp, queue);
 
-        const int RETRACT_SIZE = 256;
-        var       head         = 0;
+        var head = 0;
 
-        // We assume the seed is centered in the polygon, so a BFS to collect
-        // height data will ensure we do not move onto overlapping polygons and
-        // sample wrong heights.
-        while (head * 3 < queue.Count)
+        while (head < queue.Count)
         {
-            var cx = queue[(head * 3) + 0];
-            var cy = queue[(head * 3) + 1];
-            var ci = queue[(head * 3) + 2];
-            head++;
-
-            if (head >= RETRACT_SIZE)
-            {
-                head = 0;
-                queue.RemoveRange(0, RETRACT_SIZE * 3);
-            }
+            var cx = queue[head];
+            var cy = queue[head + 1];
+            var ci = queue[head + 2];
+            head += 3;
 
             ref var cs = ref chf.spans[ci];
 

@@ -18,6 +18,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
+using System;
 using DotRecast.Core.Numerics;
 
 namespace DotRecast.Recast;
@@ -49,7 +50,8 @@ public class RcHeightfield
         float      cs,
         float      ch,
         int        borderSize,
-        RcSpanPool spanPool = null
+        RcSpanPool spanPool   = null,
+        uint[]     spanBuffer = null
     )
     {
         this.width      = width;
@@ -59,8 +61,18 @@ public class RcHeightfield
         this.cs         = cs;
         this.ch         = ch;
         this.borderSize = borderSize;
-        spans           = new uint[width * height];
-        this.spanPool   = spanPool ?? new RcSpanPool();
+        var cellCount = width * height;
+
+        if (spanBuffer        != null &&
+            spanBuffer.Length >= cellCount)
+        {
+            Array.Clear(spanBuffer, 0, cellCount);
+            spans = spanBuffer;
+        }
+        else
+            spans = new uint[cellCount];
+
+        this.spanPool = spanPool ?? new RcSpanPool();
     }
 
     public ref RcSpan Span

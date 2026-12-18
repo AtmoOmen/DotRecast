@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -44,27 +45,36 @@ public class RcContext
     private readonly TextWriter                                                  output = Console.Out;
     private readonly ThreadLocal<Dictionary<string, (long Start, long Elapsed)>> timers = new(() => new(), true);
 
+    public bool TimersEnabled { get; set; } = true;
+
     public RcScopedTimer ScopedTimer
     (
         RcTimerLabel label
     ) =>
         new(this, label);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StartTimer
     (
         RcTimerLabel label
     )
     {
+        if (!TimersEnabled)
+            return;
+
         ref var timer = ref CollectionsMarshal.GetValueRefOrAddDefault(timers.Value!, label.Name, out _);
         timer.Start = RcFrequency.Ticks;
     }
 
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StopTimer
     (
         RcTimerLabel label
     )
     {
+        if (!TimersEnabled)
+            return;
+
         ref var timer = ref CollectionsMarshal.GetValueRefOrNullRef(timers.Value!, label.Name);
         timer.Elapsed += RcFrequency.Ticks - timer.Start;
     }

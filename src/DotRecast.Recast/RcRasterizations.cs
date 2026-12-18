@@ -20,7 +20,6 @@ freely, subject to the following restrictions:
 
 using System;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 
@@ -254,36 +253,34 @@ public static class RcRasterizations
     /// @param[in]	axis			The separating axis
     private static void DividePoly
     (
-        Span<float> inVerts,
-        int         inVertsOffset,
-        int         inVertsCount,
-        int         outVerts1,
-        out int     outVerts1Count,
-        int         outVerts2,
-        out int     outVerts2Count,
-        float       axisOffset,
-        int         axis
+        Span<Vector3> vertices,
+        int           inVertsOffset,
+        int           inVertsCount,
+        int           outVerts1,
+        out int       outVerts1Count,
+        int           outVerts2,
+        out int       outVerts2Count,
+        float         axisOffset,
+        int           axis
     )
     {
-        var vertices  = MemoryMarshal.Cast<float, Vector3>(inVerts);
-        var input     = vertices.Slice(inVertsOffset / 3, inVertsCount);
-        var first     = outVerts1 / 3;
-        var second    = outVerts2 / 3;
+        var input     = vertices.Slice(inVertsOffset, inVertsCount);
         var poly1Vert = 0;
         var poly2Vert = 0;
 
         if (!input.IsEmpty)
         {
             var previous = input[^1];
+            var isAxisX  = axis == RcAxis.RC_AXIS_X;
             var previousDelta = axisOffset -
-                                (axis == RcAxis.RC_AXIS_X ?
+                                (isAxisX ?
                                      previous.X :
                                      previous.Z);
 
             foreach (var point in input)
             {
                 var delta = axisOffset -
-                            (axis == RcAxis.RC_AXIS_X ?
+                            (isAxisX ?
                                  point.X :
                                  point.Z);
                 var crosses = (delta >= 0) != (previousDelta >= 0);
@@ -292,22 +289,22 @@ public static class RcRasterizations
                 {
                     var fraction     = previousDelta / (previousDelta - delta);
                     var intersection = previous + ((point - previous) * fraction);
-                    vertices[first  + poly1Vert++] = intersection;
-                    vertices[second + poly2Vert++] = intersection;
+                    vertices[outVerts1 + poly1Vert++] = intersection;
+                    vertices[outVerts2 + poly2Vert++] = intersection;
                 }
 
                 if (delta > 0 ||
                     (!crosses &&
                      delta >= 0))
                 {
-                    vertices[first + poly1Vert++] = point;
+                    vertices[outVerts1 + poly1Vert++] = point;
                 }
 
                 if (delta < 0 ||
                     (!crosses &&
                      delta <= 0))
                 {
-                    vertices[second + poly2Vert++] = point;
+                    vertices[outVerts2 + poly2Vert++] = point;
                 }
 
                 previous      = point;
@@ -378,15 +375,18 @@ public static class RcRasterizations
         z1 = Math.Clamp(z1, 0,  h - 1);
 
         // Clip the triangle into all grid cells it touches.
-        Span<float> buf   = stackalloc float[7 * 3 * 4];
-        var         @in   = 0;
-        var         inRow = 7 * 3;
-        var         p1    = inRow + (7 * 3);
-        var         p2    = p1    + (7 * 3);
+        Span<Vector3> buf   = stackalloc Vector3[7 * 4];
+        var           @in   = 0;
+        var           inRow = 7;
+        var           p1    = 14;
+        var           p2    = 21;
 
-        RcVec.Copy(buf, 0, verts, v0 * 3);
-        RcVec.Copy(buf, 3, verts, v1 * 3);
-        RcVec.Copy(buf, 6, verts, v2 * 3);
+        var o0 = v0 * 3;
+        var o1 = v1 * 3;
+        var o2 = v2 * 3;
+        buf[0] = new(verts[o0], verts[o0 + 1], verts[o0 + 2]);
+        buf[1] = new(verts[o1], verts[o1 + 1], verts[o1 + 2]);
+        buf[2] = new(verts[o2], verts[o2 + 1], verts[o2 + 2]);
         var nvIn = 3;
 
         for (var z = z0; z <= z1; ++z)
@@ -403,19 +403,21 @@ public static class RcRasterizations
                 continue;
 
             // find X-axis bounds of the row
-            var minX = buf[inRow];
-            var maxX = buf[inRow];
+            var minX = buf[inRow].X;
+            var maxX = minX;
 
             for (var i = 1; i < nvRow; ++i)
             {
-                var v = buf[inRow + (i * 3)];
-                minX = Math.Min(minX, v);
-                maxX = Math.Max(maxX, v);
+                var v = buf[inRow + i].X;
+                minX = MathF.Min(minX, v);
+                maxX = MathF.Max(maxX, v);
             }
 
             var x0 = (int)((minX - heightfieldBBMin.X) * inverseCellSize);
             var x1 = (int)((maxX - heightfieldBBMin.X) * inverseCellSize);
-            if (x1 < 0 || x0 >= w)
+
+            if (x1 < 0 ||
+                x0 >= w)
                 continue;
 
             x0 = Math.Clamp(x0, -1, w - 1);
@@ -437,13 +439,14 @@ public static class RcRasterizations
                     continue;
 
                 // Calculate min and max of the span.
-                var spanMin = buf[p1 + 1];
-                var spanMax = buf[p1 + 1];
+                var spanMin = buf[p1].Y;
+                var spanMax = spanMin;
 
                 for (var i = 1; i < nv; ++i)
                 {
-                    spanMin = Math.Min(spanMin, buf[p1 + (i * 3) + 1]);
-                    spanMax = Math.Max(spanMax, buf[p1 + (i * 3) + 1]);
+                    var y = buf[p1 + i].Y;
+                    spanMin = MathF.Min(spanMin, y);
+                    spanMax = MathF.Max(spanMax, y);
                 }
 
                 spanMin -= heightfieldBBMin.Y;
@@ -464,6 +467,157 @@ public static class RcRasterizations
                     spanMax = by;
 
                 // Snap the span to the heightfield height grid.
+                var spanMinCellIndex = Math.Clamp((int)MathF.Floor(spanMin   * inverseCellHeight), 0,                    RC_SPAN_MAX_HEIGHT);
+                var spanMaxCellIndex = Math.Clamp((int)MathF.Ceiling(spanMax * inverseCellHeight), spanMinCellIndex + 1, RC_SPAN_MAX_HEIGHT);
+
+                AddSpan(heightfield, x, z, spanMinCellIndex, spanMaxCellIndex, areaID, flagMergeThreshold);
+            }
+        }
+    }
+
+    public static void RasterizeTriangleDirect
+    (
+        Vector3       v0,
+        Vector3       v1,
+        Vector3       v2,
+        float         triMinX,
+        float         triMaxX,
+        float         triMinY,
+        float         triMaxY,
+        float         triMinZ,
+        float         triMaxZ,
+        int           areaID,
+        RcHeightfield heightfield,
+        float         inverseCellSize,
+        float         inverseCellHeight,
+        int           flagMergeThreshold
+    )
+    {
+        var w                = heightfield.width;
+        var h                = heightfield.height;
+        var heightfieldBBMin = heightfield.bmin;
+        var by               = heightfield.bmax.Y - heightfieldBBMin.Y;
+        var cellSize         = heightfield.cs;
+
+        var z0 = (int)MathF.Floor((triMinZ - heightfieldBBMin.Z) * inverseCellSize);
+        var z1 = (int)MathF.Floor((triMaxZ - heightfieldBBMin.Z) * inverseCellSize);
+
+        if (z0 == z1 &&
+            z0 >= 0  &&
+            z0 < h)
+        {
+            var x0 = (int)MathF.Floor((triMinX - heightfieldBBMin.X) * inverseCellSize);
+            var x1 = (int)MathF.Floor((triMaxX - heightfieldBBMin.X) * inverseCellSize);
+
+            if (x0 == x1 &&
+                x0 >= 0  &&
+                x0 < w)
+            {
+                var spanMin = triMinY - heightfieldBBMin.Y;
+                var spanMax = triMaxY - heightfieldBBMin.Y;
+
+                if (spanMax < 0.0f ||
+                    spanMin > by)
+                    return;
+
+                if (spanMin < 0.0f)
+                    spanMin = 0f;
+
+                if (spanMax > by)
+                    spanMax = by;
+
+                var spanMinCellIndex = Math.Clamp((int)MathF.Floor(spanMin   * inverseCellHeight), 0,                    RC_SPAN_MAX_HEIGHT);
+                var spanMaxCellIndex = Math.Clamp((int)MathF.Ceiling(spanMax * inverseCellHeight), spanMinCellIndex + 1, RC_SPAN_MAX_HEIGHT);
+                AddSpan(heightfield, x0, z0, spanMinCellIndex, spanMaxCellIndex, areaID, flagMergeThreshold);
+                return;
+            }
+        }
+
+        z0 = Math.Clamp((int)((triMinZ - heightfieldBBMin.Z) * inverseCellSize), -1, h - 1);
+        z1 = Math.Clamp((int)((triMaxZ - heightfieldBBMin.Z) * inverseCellSize), 0,  h - 1);
+
+        Span<Vector3> buf   = stackalloc Vector3[7 * 4];
+        var           @in   = 0;
+        var           inRow = 7;
+        var           p1    = 14;
+        var           p2    = 21;
+
+        buf[0] = v0;
+        buf[1] = v1;
+        buf[2] = v2;
+        var nvIn = 3;
+
+        for (var z = z0; z <= z1; ++z)
+        {
+            var cellZ = heightfieldBBMin.Z                                       + (z * cellSize);
+            DividePoly(buf, @in, nvIn, inRow, out var nvRow, p1, out nvIn, cellZ + cellSize, RcAxis.RC_AXIS_Z);
+            (@in, p1) = (p1, @in);
+
+            if (nvRow < 3)
+                continue;
+
+            if (z < 0)
+                continue;
+
+            var minX = buf[inRow].X;
+            var maxX = minX;
+
+            for (var i = 1; i < nvRow; ++i)
+            {
+                var v = buf[inRow + i].X;
+                minX = MathF.Min(minX, v);
+                maxX = MathF.Max(maxX, v);
+            }
+
+            var x0 = (int)((minX - heightfieldBBMin.X) * inverseCellSize);
+            var x1 = (int)((maxX - heightfieldBBMin.X) * inverseCellSize);
+
+            if (x1 < 0 ||
+                x0 >= w)
+                continue;
+
+            x0 = Math.Clamp(x0, -1, w - 1);
+            x1 = Math.Clamp(x1, 0,  w - 1);
+
+            var nv2 = nvRow;
+
+            for (var x = x0; x <= x1; ++x)
+            {
+                var cx = heightfieldBBMin.X                                 + (x * cellSize);
+                DividePoly(buf, inRow, nv2, p1, out var nv, p2, out nv2, cx + cellSize, RcAxis.RC_AXIS_X);
+                (inRow, p2) = (p2, inRow);
+
+                if (nv < 3)
+                    continue;
+
+                if (x < 0)
+                    continue;
+
+                var spanMin = buf[p1].Y;
+                var spanMax = spanMin;
+
+                for (var i = 1; i < nv; ++i)
+                {
+                    var y = buf[p1 + i].Y;
+                    spanMin = MathF.Min(spanMin, y);
+                    spanMax = MathF.Max(spanMax, y);
+                }
+
+                spanMin -= heightfieldBBMin.Y;
+                spanMax -= heightfieldBBMin.Y;
+
+                if (spanMax < 0.0f)
+                    continue;
+
+                if (spanMin > by)
+                    continue;
+
+                if (spanMin < 0.0f)
+                    spanMin = 0;
+
+                if (spanMax > by)
+                    spanMax = by;
+
                 var spanMinCellIndex = Math.Clamp((int)MathF.Floor(spanMin   * inverseCellHeight), 0,                    RC_SPAN_MAX_HEIGHT);
                 var spanMaxCellIndex = Math.Clamp((int)MathF.Ceiling(spanMax * inverseCellHeight), spanMinCellIndex + 1, RC_SPAN_MAX_HEIGHT);
 
