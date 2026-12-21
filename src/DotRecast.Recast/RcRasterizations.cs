@@ -94,20 +94,20 @@ public static class RcRasterizations
             do
             {
                 ref var span = ref pool.Span(next);
-                max = Math.Max(max, span.smax);
+                var     diff = max - span.smax;
 
-                if (max - span.smax <= flagMergeThreshold)
-                {
+                if (diff < -flagMergeThreshold)
+                    areaID = span.area;
+                else if (diff <= flagMergeThreshold)
                     areaID = Math.Max(areaID, span.area);
-                }
+
+                max = Math.Max(max, span.smax);
 
                 var consumed = next;
                 next = span.next;
 
                 if (consumed != current)
-                {
                     pool.Free(consumed);
-                }
             }
             while (next                 != 0 &&
                    pool.Span(next).smin <= max);
@@ -129,13 +129,9 @@ public static class RcRasterizations
         };
 
         if (previous == 0)
-        {
             head = index;
-        }
         else
-        {
             pool.Span(previous).next = index;
-        }
 
         return true;
     }
@@ -296,16 +292,12 @@ public static class RcRasterizations
                 if (delta > 0 ||
                     (!crosses &&
                      delta >= 0))
-                {
                     vertices[outVerts1 + poly1Vert++] = point;
-                }
 
                 if (delta < 0 ||
                     (!crosses &&
                      delta <= 0))
-                {
                     vertices[outVerts2 + poly2Vert++] = point;
-                }
 
                 previous      = point;
                 previousDelta = delta;
@@ -325,12 +317,12 @@ public static class RcRasterizations
     /// @param[in] 	v2					Triangle vertex 2
     /// @param[in] 	areaID				The area ID to assign to the rasterized spans
     /// @param[in] 	heightfield			Heightfield to rasterize into
-    /// @param[in] 	heightfieldBBMin	The min extents of the heightfield bounding box
-    /// @param[in] 	heightfieldBBMax	The max extents of the heightfield bounding box
+    /// @param[in] 	heightfieldBoundsMin	The min extents of the heightfield bounding box
+    /// @param[in] 	heightfieldBoundsMax	The max extents of the heightfield bounding box
     /// @param[in] 	cellSize			The x and z axis size of a voxel in the heightfield
     /// @param[in] 	inverseCellSize		1 / cellSize
     /// @param[in] 	inverseCellHeight	1 / cellHeight
-    /// @param[in] 	flagMergeThreshold	The threshold in which area flags will be merged 
+    /// @param[in] 	flagMergeThreshold	The threshold in which area flags will be merged
     private static void RasterizeTri
     (
         float[]       verts,
@@ -339,8 +331,8 @@ public static class RcRasterizations
         int           v2,
         int           areaID,
         RcHeightfield heightfield,
-        RcVec3f       heightfieldBBMin,
-        RcVec3f       heightfieldBBMax,
+        RcVec3f       heightfieldBoundsMin,
+        RcVec3f       heightfieldBoundsMax,
         float         cellSize,
         float         inverseCellSize,
         float         inverseCellHeight,
@@ -348,27 +340,25 @@ public static class RcRasterizations
     )
     {
         // Calculate the bounding box of the triangle.
-        var triBBMin = verts.ToVec3(v0 * 3);
-        triBBMin = RcVec3f.Min(triBBMin, verts.ToVec3(v1 * 3));
-        triBBMin = RcVec3f.Min(triBBMin, verts.ToVec3(v2 * 3));
+        var triBoundsMin = verts.ToVec3(v0 * 3);
+        triBoundsMin = RcVec3f.Min(triBoundsMin, verts.ToVec3(v1 * 3));
+        triBoundsMin = RcVec3f.Min(triBoundsMin, verts.ToVec3(v2 * 3));
 
-        var triBBMax = verts.ToVec3(v0 * 3);
-        triBBMax = RcVec3f.Max(triBBMax, verts.ToVec3(v1 * 3));
-        triBBMax = RcVec3f.Max(triBBMax, verts.ToVec3(v2 * 3));
+        var triBoundsMax = verts.ToVec3(v0 * 3);
+        triBoundsMax = RcVec3f.Max(triBoundsMax, verts.ToVec3(v1 * 3));
+        triBoundsMax = RcVec3f.Max(triBoundsMax, verts.ToVec3(v2 * 3));
 
         // If the triangle does not touch the bounding box of the heightfield, skip the triangle.
-        if (!OverlapBounds(triBBMin, triBBMax, heightfieldBBMin, heightfieldBBMax))
-        {
+        if (!OverlapBounds(triBoundsMin, triBoundsMax, heightfieldBoundsMin, heightfieldBoundsMax))
             return;
-        }
 
         var w  = heightfield.width;
         var h  = heightfield.height;
-        var by = heightfieldBBMax.Y - heightfieldBBMin.Y;
+        var by = heightfieldBoundsMax.Y - heightfieldBoundsMin.Y;
 
         // Calculate the footprint of the triangle on the grid's y-axis
-        var z0 = (int)((triBBMin.Z - heightfieldBBMin.Z) * inverseCellSize);
-        var z1 = (int)((triBBMax.Z - heightfieldBBMin.Z) * inverseCellSize);
+        var z0 = (int)MathF.Floor((triBoundsMin.Z - heightfieldBoundsMin.Z) * inverseCellSize);
+        var z1 = (int)MathF.Floor((triBoundsMax.Z - heightfieldBoundsMin.Z) * inverseCellSize);
 
         // use -1 rather than 0 to cut the polygon properly at the start of the tile
         z0 = Math.Clamp(z0, -1, h - 1);
@@ -392,7 +382,7 @@ public static class RcRasterizations
         for (var z = z0; z <= z1; ++z)
         {
             // Clip polygon to row. Store the remaining polygon as well
-            var cellZ = heightfieldBBMin.Z                                       + (z * cellSize);
+            var cellZ = heightfieldBoundsMin.Z                                   + (z * cellSize);
             DividePoly(buf, @in, nvIn, inRow, out var nvRow, p1, out nvIn, cellZ + cellSize, RcAxis.RC_AXIS_Z);
             (@in, p1) = (p1, @in);
 
@@ -413,8 +403,8 @@ public static class RcRasterizations
                 maxX = MathF.Max(maxX, v);
             }
 
-            var x0 = (int)((minX - heightfieldBBMin.X) * inverseCellSize);
-            var x1 = (int)((maxX - heightfieldBBMin.X) * inverseCellSize);
+            var x0 = (int)MathF.Floor((minX - heightfieldBoundsMin.X) * inverseCellSize);
+            var x1 = (int)MathF.Floor((maxX - heightfieldBoundsMin.X) * inverseCellSize);
 
             if (x1 < 0 ||
                 x0 >= w)
@@ -428,7 +418,7 @@ public static class RcRasterizations
             for (var x = x0; x <= x1; ++x)
             {
                 // Clip polygon to column. store the remaining polygon as well
-                var cx = heightfieldBBMin.X                                 + (x * cellSize);
+                var cx = heightfieldBoundsMin.X                             + (x * cellSize);
                 DividePoly(buf, inRow, nv2, p1, out var nv, p2, out nv2, cx + cellSize, RcAxis.RC_AXIS_X);
                 (inRow, p2) = (p2, inRow);
 
@@ -449,8 +439,8 @@ public static class RcRasterizations
                     spanMax = MathF.Max(spanMax, y);
                 }
 
-                spanMin -= heightfieldBBMin.Y;
-                spanMax -= heightfieldBBMin.Y;
+                spanMin -= heightfieldBoundsMin.Y;
+                spanMax -= heightfieldBoundsMin.Y;
 
                 // Skip the span if it is outside the heightfield bbox
                 if (spanMax < 0.0f)
@@ -493,28 +483,28 @@ public static class RcRasterizations
         int           flagMergeThreshold
     )
     {
-        var w                = heightfield.width;
-        var h                = heightfield.height;
-        var heightfieldBBMin = heightfield.bmin;
-        var by               = heightfield.bmax.Y - heightfieldBBMin.Y;
-        var cellSize         = heightfield.cs;
+        var w                    = heightfield.width;
+        var h                    = heightfield.height;
+        var heightfieldBoundsMin = heightfield.bmin;
+        var by                   = heightfield.bmax.Y - heightfieldBoundsMin.Y;
+        var cellSize             = heightfield.cs;
 
-        var z0 = (int)MathF.Floor((triMinZ - heightfieldBBMin.Z) * inverseCellSize);
-        var z1 = (int)MathF.Floor((triMaxZ - heightfieldBBMin.Z) * inverseCellSize);
+        var z0 = (int)MathF.Floor((triMinZ - heightfieldBoundsMin.Z) * inverseCellSize);
+        var z1 = (int)MathF.Floor((triMaxZ - heightfieldBoundsMin.Z) * inverseCellSize);
 
         if (z0 == z1 &&
             z0 >= 0  &&
             z0 < h)
         {
-            var x0 = (int)MathF.Floor((triMinX - heightfieldBBMin.X) * inverseCellSize);
-            var x1 = (int)MathF.Floor((triMaxX - heightfieldBBMin.X) * inverseCellSize);
+            var x0 = (int)MathF.Floor((triMinX - heightfieldBoundsMin.X) * inverseCellSize);
+            var x1 = (int)MathF.Floor((triMaxX - heightfieldBoundsMin.X) * inverseCellSize);
 
             if (x0 == x1 &&
                 x0 >= 0  &&
                 x0 < w)
             {
-                var spanMin = triMinY - heightfieldBBMin.Y;
-                var spanMax = triMaxY - heightfieldBBMin.Y;
+                var spanMin = triMinY - heightfieldBoundsMin.Y;
+                var spanMax = triMaxY - heightfieldBoundsMin.Y;
 
                 if (spanMax < 0.0f ||
                     spanMin > by)
@@ -533,8 +523,8 @@ public static class RcRasterizations
             }
         }
 
-        z0 = Math.Clamp((int)((triMinZ - heightfieldBBMin.Z) * inverseCellSize), -1, h - 1);
-        z1 = Math.Clamp((int)((triMaxZ - heightfieldBBMin.Z) * inverseCellSize), 0,  h - 1);
+        z0 = Math.Clamp(z0, -1, h - 1);
+        z1 = Math.Clamp(z1, 0,  h - 1);
 
         Span<Vector3> buf   = stackalloc Vector3[7 * 4];
         var           @in   = 0;
@@ -549,7 +539,7 @@ public static class RcRasterizations
 
         for (var z = z0; z <= z1; ++z)
         {
-            var cellZ = heightfieldBBMin.Z                                       + (z * cellSize);
+            var cellZ = heightfieldBoundsMin.Z                                   + (z * cellSize);
             DividePoly(buf, @in, nvIn, inRow, out var nvRow, p1, out nvIn, cellZ + cellSize, RcAxis.RC_AXIS_Z);
             (@in, p1) = (p1, @in);
 
@@ -569,8 +559,8 @@ public static class RcRasterizations
                 maxX = MathF.Max(maxX, v);
             }
 
-            var x0 = (int)((minX - heightfieldBBMin.X) * inverseCellSize);
-            var x1 = (int)((maxX - heightfieldBBMin.X) * inverseCellSize);
+            var x0 = (int)MathF.Floor((minX - heightfieldBoundsMin.X) * inverseCellSize);
+            var x1 = (int)MathF.Floor((maxX - heightfieldBoundsMin.X) * inverseCellSize);
 
             if (x1 < 0 ||
                 x0 >= w)
@@ -583,7 +573,7 @@ public static class RcRasterizations
 
             for (var x = x0; x <= x1; ++x)
             {
-                var cx = heightfieldBBMin.X                                 + (x * cellSize);
+                var cx = heightfieldBoundsMin.X                             + (x * cellSize);
                 DividePoly(buf, inRow, nv2, p1, out var nv, p2, out nv2, cx + cellSize, RcAxis.RC_AXIS_X);
                 (inRow, p2) = (p2, inRow);
 
@@ -603,8 +593,8 @@ public static class RcRasterizations
                     spanMax = MathF.Max(spanMax, y);
                 }
 
-                spanMin -= heightfieldBBMin.Y;
-                spanMax -= heightfieldBBMin.Y;
+                spanMin -= heightfieldBoundsMin.Y;
+                spanMax -= heightfieldBoundsMin.Y;
 
                 if (spanMax < 0.0f)
                     continue;
