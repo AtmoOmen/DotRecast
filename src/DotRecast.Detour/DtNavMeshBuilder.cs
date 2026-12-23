@@ -234,6 +234,81 @@ public static class DtNavMeshBuilder
         return Subdivide(items, option.polyCount, 0, option.polyCount, 0, nodes);
     }
 
+    public static int BuildBoundingVolumeTree
+    (
+        DtMeshHeader   header,
+        float[]        verts,
+        DtPoly[]       polys,
+        DtPolyDetail[] detailMeshes,
+        float[]        detailVerts,
+        out DtBVNode[] nodes
+    )
+    {
+        var polyCount = Math.Min(header.offMeshBase, header.polyCount);
+
+        if (polyCount            <= 0 ||
+            header.bvQuantFactor <= 0f)
+        {
+            nodes = [];
+            return 0;
+        }
+
+        var quantFactor = header.bvQuantFactor;
+        var items       = new DtBVItem[polyCount];
+        var hasDetails  = detailMeshes.Length >= polyCount;
+
+        for (var i = 0; i < polyCount; ++i)
+        {
+            var it = new DtBVItem
+            {
+                i = i
+            };
+            items[i] = it;
+
+            ref readonly var poly = ref polys[i];
+            var              nv   = poly.vertCount;
+
+            if (nv <= 0)
+                continue;
+
+            var v0   = poly.verts[0] * 3;
+            var bmin = new RcVec3f(verts[v0], verts[v0 + 1], verts[v0 + 2]);
+            var bmax = bmin;
+
+            for (var j = 1; j < nv; ++j)
+            {
+                var vi = poly.verts[j] * 3;
+                var v  = new RcVec3f(verts[vi], verts[vi + 1], verts[vi + 2]);
+                bmin = RcVec3f.Min(bmin, v);
+                bmax = RcVec3f.Max(bmax, v);
+            }
+
+            if (hasDetails)
+            {
+                ref readonly var dm = ref detailMeshes[i];
+
+                for (var j = 0; j < dm.vertCount; ++j)
+                {
+                    var dvi = (dm.vertBase + j) * 3;
+                    var v   = new RcVec3f(detailVerts[dvi], detailVerts[dvi + 1], detailVerts[dvi + 2]);
+                    bmin = RcVec3f.Min(bmin, v);
+                    bmax = RcVec3f.Max(bmax, v);
+                }
+            }
+
+            it.bmin.X = Math.Clamp((int)((bmin.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
+            it.bmin.Y = Math.Clamp((int)((bmin.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
+            it.bmin.Z = Math.Clamp((int)((bmin.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
+
+            it.bmax.X = Math.Clamp((int)((bmax.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
+            it.bmax.Y = Math.Clamp((int)((bmax.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
+            it.bmax.Z = Math.Clamp((int)((bmax.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
+        }
+
+        nodes = new DtBVNode[2 * polyCount];
+        return Subdivide(items, polyCount, 0, polyCount, 0, nodes);
+    }
+
     private const int XP = 1 << 0;
     private const int ZP = 1 << 1;
     private const int XM = 1 << 2;
