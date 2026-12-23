@@ -6,4 +6,6 @@ public class DtJumpEdge
 {
     public RcVec3f sp = new();
     public RcVec3f sq = new();
+    public bool    IsIsolated;
+    public float   PolyArea;
 }

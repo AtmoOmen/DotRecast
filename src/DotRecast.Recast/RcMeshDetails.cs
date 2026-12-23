@@ -34,6 +34,23 @@ public static class RcMeshDetails
 {
     public const int RC_UNSET_HEIGHT = RC_SPAN_MAX_HEIGHT;
 
+    [ThreadStatic]
+    private static DetailScratch ThreadScratch;
+
+    private sealed class DetailScratch
+    {
+        public List<int> Edges   { get; }      = new(64);
+        public List<int> Tris    { get; }      = new(512);
+        public List<int> Arr     { get; }      = new(512);
+        public List<int> Samples { get; }      = new(512);
+        public float[]   Verts   { get; }      = new float[256 * 3];
+        public float[]   Edge    { get; }      = new float[33  * 3];
+        public int[]     Hull    { get; }      = new int[127];
+        public int[]     HpData  { get; set; } = [];
+        public int[]     Bounds  { get; set; } = [];
+        public float[]   Poly    { get; set; } = [];
+    }
+
 
     public static bool CircumCircle
     (
@@ -838,14 +855,16 @@ public static class RcMeshDetails
         float[]              verts,
         ref List<int>        tris,
         ref List<int>        edges,
-        ref List<int>        samples
+        ref List<int>        samples,
+        float[]              edgeBuffer = null,
+        int[]                hullBuffer = null
     )
     {
         const int MAX_VERTS          = 127;
         const int MAX_TRIS           = 255; // Max tris for delaunay is 2n-2-k (n=num verts, k=num hull verts).
         const int MAX_VERTS_PER_EDGE = 32;
-        var       edge               = new float[(MAX_VERTS_PER_EDGE + 1) * 3];
-        var       hull               = new int[MAX_VERTS];
+        var       edge               = edgeBuffer ?? new float[(MAX_VERTS_PER_EDGE + 1) * 3];
+        var       hull               = hullBuffer ?? new int[MAX_VERTS];
         Span<int> idx                = stackalloc int[MAX_VERTS_PER_EDGE];
         var       nhull              = 0;
 
@@ -1187,7 +1206,7 @@ public static class RcMeshDetails
         // Note: Reads to the compact heightfield are offset by border size (bs)
         // since border size offset is already removed from the polymesh vertices.
 
-        int[] offset = [0, 0, -1, -1, 0, -1, 1, -1, 1, 0, 1, 1, 0, 1, -1, 1, -1, 0];
+        ReadOnlySpan<int> offset = [0, 0, -1, -1, 0, -1, 1, -1, 1, 0, 1, 1, 0, 1, -1, 1, -1, 0];
 
         // Find cell closest to a poly vertex
         int startCellX = 0, startCellY = 0, startSpanIndex = -1;
@@ -1235,7 +1254,11 @@ public static class RcMeshDetails
         array.Add(startCellX);
         array.Add(startCellY);
         array.Add(startSpanIndex);
-        int[] dirs = [0, 1, 2, 3];
+        Span<int> dirs = stackalloc int[4];
+        dirs[0] = 0;
+        dirs[1] = 1;
+        dirs[2] = 2;
+        dirs[3] = 3;
         Array.Fill(hp.data, 0, 0, (hp.width * hp.height) - 0);
         // DFS to move to the center. Note that we need a DFS here and can not just move
         // directly towards the center without recording intermediate nodes, even though the polygons
@@ -1490,17 +1513,29 @@ public static class RcMeshDetails
         var borderSize         = mesh.borderSize;
         var heightSearchRadius = (int)Math.Max(1, MathF.Ceiling(mesh.maxEdgeError));
 
-        var edges      = new List<int>(64);
-        var tris       = new List<int>(512);
-        var arr        = new List<int>(512);
-        var samples    = new List<int>(512);
-        var verts      = new float[256 * 3];
+        var scratch    = ThreadScratch ??= new DetailScratch();
+        var edges      = scratch.Edges;
+        var tris       = scratch.Tris;
+        var arr        = scratch.Arr;
+        var samples    = scratch.Samples;
+        var verts      = scratch.Verts;
         var hp         = new RcHeightPatch();
         var nPolyVerts = 0;
         int maxhw      = 0, maxhh = 0;
 
-        var bounds = new int[mesh.npolys * 4];
-        var poly   = new float[nvp       * 3];
+        var boundsLen = mesh.npolys * 4;
+
+        if (scratch.Bounds.Length < boundsLen)
+            scratch.Bounds = new int[boundsLen];
+
+        var bounds = scratch.Bounds;
+
+        var polyLen = nvp * 3;
+
+        if (scratch.Poly.Length < polyLen)
+            scratch.Poly = new float[polyLen];
+
+        var poly = scratch.Poly;
 
         // Find max size for a polygon area.
         for (var i = 0; i < mesh.npolys; ++i)
@@ -1535,7 +1570,12 @@ public static class RcMeshDetails
             maxhh = Math.Max(maxhh, bounds[(i * 4) + 3] - bounds[(i * 4) + 2]);
         }
 
-        hp.data = new int[maxhw * maxhh];
+        var hpLen = maxhw * maxhh;
+
+        if (scratch.HpData.Length < hpLen)
+            scratch.HpData = new int[hpLen];
+
+        hp.data = scratch.HpData;
 
         dmesh.nmeshes = mesh.npolys;
         dmesh.nverts  = 0;
@@ -1590,7 +1630,9 @@ public static class RcMeshDetails
                 verts,
                 ref tris,
                 ref edges,
-                ref samples
+                ref samples,
+                scratch.Edge,
+                scratch.Hull
             );
 
             // Move detail verts to world space.

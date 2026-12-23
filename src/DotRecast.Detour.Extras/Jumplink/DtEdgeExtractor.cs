@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using DotRecast.Recast;
 
@@ -19,27 +20,46 @@ public class DtEdgeExtractor
             var orig = mesh.bmin;
             var cs   = mesh.cs;
             var ch   = mesh.ch;
+            var csSq = cs * cs;
 
             for (var i = 0; i < mesh.npolys; i++)
             {
-                if (i > 41 || i < 41)
-                {
-                    // continue;
-                }
-
-                var nvp = mesh.nvp;
-                var p   = i * 2 * nvp;
+                var nvp        = mesh.nvp;
+                var p          = i * 2 * nvp;
+                var vertCount  = 0;
+                var isIsolated = true;
 
                 for (var j = 0; j < nvp; ++j)
                 {
-                    if (j != 1)
-                    {
-                        // continue;
-                    }
-
                     if (mesh.polys[p + j] == RC_MESH_NULL_IDX)
                         break;
 
+                    vertCount++;
+
+                    if (mesh.polys[p + nvp + j] != RC_MESH_NULL_IDX)
+                        isIsolated = false;
+                }
+
+                var polyArea = 0f;
+
+                if (isIsolated && vertCount >= 3)
+                {
+                    var v0 = mesh.polys[p] * 3;
+                    var x0 = mesh.verts[v0];
+                    var z0 = mesh.verts[v0 + 2];
+
+                    for (var k = 1; k < vertCount - 1; ++k)
+                    {
+                        var v1 = mesh.polys[p + k]     * 3;
+                        var v2 = mesh.polys[p + k + 1] * 3;
+                        polyArea += MathF.Abs(((mesh.verts[v1] - x0) * (mesh.verts[v2 + 2] - z0)) - ((mesh.verts[v2] - x0) * (mesh.verts[v1 + 2] - z0)));
+                    }
+
+                    polyArea *= 0.5f * csSq;
+                }
+
+                for (var j = 0; j < vertCount; ++j)
+                {
                     // Skip connected edges.
                     if ((mesh.polys[p + nvp + j] & 0x8000) != 0)
                     {
@@ -52,12 +72,16 @@ public class DtEdgeExtractor
                                 continue;
 
                             var nj = j + 1;
-                            if (nj >= nvp || mesh.polys[p + nj] == RC_MESH_NULL_IDX)
+                            if (nj >= vertCount)
                                 nj = 0;
 
                             var va = mesh.polys[p + j]  * 3;
                             var vb = mesh.polys[p + nj] * 3;
-                            var e  = new DtJumpEdge();
+                            var e = new DtJumpEdge
+                            {
+                                IsIsolated = isIsolated,
+                                PolyArea   = polyArea
+                            };
                             e.sp.X = orig.X + (mesh.verts[vb]     * cs);
                             e.sp.Y = orig.Y + (mesh.verts[vb + 1] * ch);
                             e.sp.Z = orig.Z + (mesh.verts[vb + 2] * cs);

@@ -64,13 +64,19 @@ public class DtJumpLinkBuilder
                 continue;
             }
 
-            var minLengthSq = acfg.minEdgeLength * acfg.minEdgeLength;
+            var minLengthSq        = acfg.minEdgeLength * acfg.minEdgeLength;
+            var filterMicroIslands = acfg.SampleSpacing > 0f && type.Bit == DtJumpLinkType.EDGE_CLIMB_DOWN_BIT;
             var acceptedGrid = acfg.SampleSpacing > 0f ?
                                    new Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>>() :
                                    null;
 
             foreach (var edge in tileEdges)
             {
+                if (filterMicroIslands &&
+                    edge.IsIsolated    &&
+                    edge.PolyArea < DROP_DOWN_MIN_ISOLATED_POLY_AREA)
+                    continue;
+
                 var sampler  = DtEdgeSamplerFactory.Get(acfg, type, edge);
                 var start    = sampler.start;
                 var lengthSq = RcVec.Dist2DSqr(start.p, start.q);
