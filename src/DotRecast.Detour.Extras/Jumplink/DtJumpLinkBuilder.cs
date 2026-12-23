@@ -100,7 +100,7 @@ public class DtJumpLinkBuilder
                 var segments = DtJumpSegmentBuilder.Build(acfg, sampler);
 
                 if (acceptedGrid != null)
-                    BuildSparseJumpLinks(acfg, sampler, segments, query, acceptedGrid, links);
+                    BuildSparseJumpLinks(acfg, type, sampler, segments, query, acceptedGrid, links);
                 else
                     BuildJumpLinks(acfg, sampler, segments, query, links);
             }
@@ -220,6 +220,7 @@ public class DtJumpLinkBuilder
     private static void BuildSparseJumpLinks
     (
         DtJumpLinkBuilderConfig                                    acfg,
+        DtJumpLinkType                                             type,
         DtEdgeSampler                                              es,
         DtJumpSegment[]                                            jumpSegments,
         DtNavMeshQuery                                             query,
@@ -235,6 +236,7 @@ public class DtJumpLinkBuilder
         var cellSize            = MathF.Max(acfg.SampleSpacing, acfg.AdjacentMergeDistance);
         var invCellSize         = 1f / cellSize;
         var navMesh             = query.GetAttachedNavMesh();
+        var filterMicroIslands  = type.Bit == DtJumpLinkType.EDGE_CLIMB_DOWN_BIT;
 
         foreach (var js in jumpSegments)
         {
@@ -276,6 +278,11 @@ public class DtJumpLinkBuilder
                     continue;
 
                 if (startRef == endRef)
+                    continue;
+
+                if (filterMicroIslands &&
+                    (IsIsolatedMicroPoly(navMesh, startRef, DROP_DOWN_MIN_ISOLATED_POLY_AREA) ||
+                     IsIsolatedMicroPoly(navMesh, endRef,   DROP_DOWN_MIN_ISOLATED_POLY_AREA)))
                     continue;
 
                 var cellX = (int)MathF.Floor(startSample.p.X * invCellSize);
@@ -417,6 +424,37 @@ public class DtJumpLinkBuilder
         return false;
     }
 
+    private static bool IsIsolatedMicroPoly
+    (
+        DtNavMesh navMesh,
+        long      polyRef,
+        float     minArea
+    )
+    {
+        navMesh.GetTileAndPolyByRefUnsafe(polyRef, out var tile, out var poly);
+
+        for (var i = 0; i < poly.vertCount; ++i)
+        {
+            if (poly.neis[i] != 0)
+                return false;
+        }
+
+        var verts = tile.data.verts;
+        var v0    = poly.verts[0] * 3;
+        var x0    = verts[v0];
+        var z0    = verts[v0 + 2];
+        var area2 = 0f;
+
+        for (var i = 1; i < poly.vertCount - 1; ++i)
+        {
+            var v1 = poly.verts[i]     * 3;
+            var v2 = poly.verts[i + 1] * 3;
+            area2 += MathF.Abs(((verts[v1] - x0) * (verts[v2 + 2] - z0)) - ((verts[v2] - x0) * (verts[v1 + 2] - z0)));
+        }
+
+        return area2 * 0.5f < minArea;
+    }
+
     private static bool IsAlreadyEasilyWalkable
     (
         DtNavMeshQuery          query,
@@ -470,6 +508,8 @@ public class DtJumpLinkBuilder
     #region 常量
 
     private const float MERGE_MAX_DELTA_Y = 1.0f;
+
+    private const float DROP_DOWN_MIN_ISOLATED_POLY_AREA = 1.5f;
 
     #endregion
 }
