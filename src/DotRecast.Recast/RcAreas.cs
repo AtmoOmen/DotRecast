@@ -118,8 +118,11 @@ public static class RcAreas
     (
         int   Dx,
         int   Dz,
-        float MinDyWorld,
-        float MaxDyWorld
+        float SolidMinDyWorld,
+        float SolidMaxDyWorld,
+        bool  HasCenterOverlap,
+        float CenterMinDyWorld,
+        float CenterMaxDyWorld
     );
 
     public static void ErodeWalkableAreaBySphere
@@ -135,11 +138,12 @@ public static class RcAreas
             sphereRadius                 <= 0f)
             return;
 
-        var xSize = compactHeightfield.width;
-        var zSize = compactHeightfield.height;
-        var cs    = solidHeightfield.cs;
-        var maxR  = (int)MathF.Ceiling(sphereRadius / cs);
-        var rSq   = sphereRadius * sphereRadius;
+        var xSize  = compactHeightfield.width;
+        var zSize  = compactHeightfield.height;
+        var cs     = solidHeightfield.cs;
+        var halfCs = cs * 0.5f;
+        var maxR   = (int)MathF.Ceiling((sphereRadius + halfCs) / cs);
+        var rSq    = sphereRadius * sphereRadius;
 
         var maxDiskCells = ((maxR * 2) + 1) * ((maxR * 2) + 1);
         var offsets      = ArrayPool<SphereColumnOffset>.Shared.Rent(maxDiskCells);
@@ -150,13 +154,30 @@ public static class RcAreas
             for (var dz = -maxR; dz <= maxR; ++dz)
             for (var dx = -maxR; dx <= maxR; ++dx)
             {
-                var distSq = (dx * cs * dx * cs) + (dz * cs * dz * cs);
+                var nearDx     = MathF.Max(0f, MathF.Abs(dx * cs) - halfCs);
+                var nearDz     = MathF.Max(0f, MathF.Abs(dz * cs) - halfCs);
+                var nearDistSq = (nearDx * nearDx) + (nearDz * nearDz);
 
-                if (distSq >= rSq)
+                if (nearDistSq >= rSq)
                     continue;
 
-                var halfChord = MathF.Sqrt(rSq - distSq);
-                offsets[offsetCount++] = new(dx, dz, sphereCenterY - halfChord, sphereCenterY + halfChord);
+                var solidHalfChord   = MathF.Sqrt(rSq - nearDistSq);
+                var centerDistSq     = (dx * cs * dx * cs) + (dz * cs * dz * cs);
+                var hasCenterOverlap = centerDistSq < rSq;
+                var centerHalfChord = hasCenterOverlap ?
+                                          MathF.Sqrt(rSq - centerDistSq) :
+                                          0f;
+
+                offsets[offsetCount++] = new
+                (
+                    dx,
+                    dz,
+                    sphereCenterY - solidHalfChord,
+                    sphereCenterY + solidHalfChord,
+                    hasCenterOverlap,
+                    sphereCenterY - centerHalfChord,
+                    sphereCenterY + centerHalfChord
+                );
             }
 
             using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
@@ -385,16 +406,27 @@ public static class RcAreas
                 nz >= h)
                 return true;
 
-            var bodyMinY  = footYWorld + offset.MinDyWorld;
-            var bodyMaxY  = footYWorld + offset.MaxDyWorld;
-            var spanIndex = solidHeightfield.spans[nx + (nz * w)];
+            var solidMinY  = footYWorld + offset.SolidMinDyWorld;
+            var solidMaxY  = footYWorld + offset.SolidMaxDyWorld;
+            var centerMinY = footYWorld + offset.CenterMinDyWorld;
+            var centerMaxY = footYWorld + offset.CenterMaxDyWorld;
+            var spanIndex  = solidHeightfield.spans[nx + (nz * w)];
 
             while (spanIndex != 0)
             {
-                ref readonly var s = ref solidHeightfield.Span(spanIndex);
+                ref readonly var s    = ref solidHeightfield.Span(spanIndex);
+                var              smax = s.smax * ch;
+                var              smin = s.smin * ch;
 
-                if (s.smax * ch > bodyMinY &&
-                    s.smin * ch < bodyMaxY)
+                if (s.area == RC_NULL_AREA)
+                {
+                    if (smax > solidMinY &&
+                        smin < solidMaxY)
+                        return true;
+                }
+                else if (offset.HasCenterOverlap &&
+                         smax > centerMinY       &&
+                         smin < centerMaxY)
                     return true;
 
                 spanIndex = s.next;
@@ -752,14 +784,14 @@ public static class RcAreas
         var zSize = compactHeightfield.height;
 
         // Compute the bounding box of the cylinder
-        var cylinderBBMin = new RcVec3f
+        var cylinderBbMin = new RcVec3f
         (
             position[0] - radius,
             position[1],
             position[2] - radius
         );
 
-        var cylinderBBMax = new RcVec3f
+        var cylinderBbMax = new RcVec3f
         (
             position[0] + radius,
             position[1] + height,
@@ -767,12 +799,12 @@ public static class RcAreas
         );
 
         // Compute the grid footprint of the cylinder
-        var minx = (int)((cylinderBBMin.X - compactHeightfield.bmin.X) / compactHeightfield.cs);
-        var miny = (int)((cylinderBBMin.Y - compactHeightfield.bmin.Y) / compactHeightfield.ch);
-        var minz = (int)((cylinderBBMin.Z - compactHeightfield.bmin.Z) / compactHeightfield.cs);
-        var maxx = (int)((cylinderBBMax.X - compactHeightfield.bmin.X) / compactHeightfield.cs);
-        var maxy = (int)((cylinderBBMax.Y - compactHeightfield.bmin.Y) / compactHeightfield.ch);
-        var maxz = (int)((cylinderBBMax.Z - compactHeightfield.bmin.Z) / compactHeightfield.cs);
+        var minx = (int)((cylinderBbMin.X - compactHeightfield.bmin.X) / compactHeightfield.cs);
+        var miny = (int)((cylinderBbMin.Y - compactHeightfield.bmin.Y) / compactHeightfield.ch);
+        var minz = (int)((cylinderBbMin.Z - compactHeightfield.bmin.Z) / compactHeightfield.cs);
+        var maxx = (int)((cylinderBbMax.X - compactHeightfield.bmin.X) / compactHeightfield.cs);
+        var maxy = (int)((cylinderBbMax.Y - compactHeightfield.bmin.Y) / compactHeightfield.ch);
+        var maxz = (int)((cylinderBbMax.Z - compactHeightfield.bmin.Z) / compactHeightfield.cs);
 
         // Early-out if the cylinder is completely outside the grid bounds.
         if (maxx < 0)

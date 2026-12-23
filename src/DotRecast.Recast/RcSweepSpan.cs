@@ -1,9 +1,9 @@
 namespace DotRecast.Recast;
 
-public class RcSweepSpan
+public struct RcSweepSpan
 {
-    public int rid; // row id
-    public int id;  // region id
-    public int ns;  // number samples
-    public int nei; // neighbour id
+    public int Rid; // row id
+    public int ID;  // region id
+    public int Ns;  // number samples
+    public int Nei; // neighbour id
 }

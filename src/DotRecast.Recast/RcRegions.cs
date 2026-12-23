@@ -1395,8 +1395,6 @@ public static class RcRegions
 
         var nsweeps = Math.Max(chf.width, chf.height);
         var sweeps  = new RcSweepSpan[nsweeps];
-        for (var i = 0; i < sweeps.Length; i++)
-            sweeps[i] = new RcSweepSpan();
 
         // Mark border regions.
         if (borderSize > 0)
@@ -1452,10 +1450,15 @@ public static class RcRegions
 
                     if (previd == 0)
                     {
-                        previd             = rid++;
-                        sweeps[previd].rid = previd;
-                        sweeps[previd].ns  = 0;
-                        sweeps[previd].nei = 0;
+                        previd = rid++;
+
+                        if (previd >= sweeps.Length)
+                            Array.Resize(ref sweeps, Math.Max(sweeps.Length * 2, previd + 1));
+
+                        ref var sweep = ref sweeps[previd];
+                        sweep.Rid = previd;
+                        sweep.Ns  = 0;
+                        sweep.Nei = 0;
                     }
 
                     // -y
@@ -1467,19 +1470,20 @@ public static class RcRegions
 
                         if (srcReg[ai] != 0 && (srcReg[ai] & RC_BORDER_REG) == 0 && chf.areas[i] == chf.areas[ai])
                         {
-                            var nr = srcReg[ai];
+                            var     nr    = srcReg[ai];
+                            ref var sweep = ref sweeps[previd];
 
-                            if (sweeps[previd].nei == 0 || sweeps[previd].nei == nr)
+                            if (sweep.Nei == 0 || sweep.Nei == nr)
                             {
-                                sweeps[previd].nei = nr;
-                                sweeps[previd].ns++;
+                                sweep.Nei = nr;
+                                sweep.Ns++;
                                 if (prev.Length <= nr)
-                                    Array.Resize(ref prev, prev.Length * 2);
+                                    Array.Resize(ref prev, Math.Max(prev.Length * 2, nr + 1));
 
                                 prev[nr]++;
                             }
                             else
-                                sweeps[previd].nei = RC_NULL_NEI;
+                                sweep.Nei = RC_NULL_NEI;
                         }
                     }
 
@@ -1489,10 +1493,10 @@ public static class RcRegions
 
             // Create unique ID.
             for (var i = 1; i < rid; ++i)
-                if (sweeps[i].nei != RC_NULL_NEI && sweeps[i].nei != 0 && prev[sweeps[i].nei] == sweeps[i].ns)
-                    sweeps[i].id = sweeps[i].nei;
+                if (sweeps[i].Nei != RC_NULL_NEI && sweeps[i].Nei != 0 && prev[sweeps[i].Nei] == sweeps[i].Ns)
+                    sweeps[i].ID = sweeps[i].Nei;
                 else
-                    sweeps[i].id = id++;
+                    sweeps[i].ID = id++;
 
             // Remap IDs
             for (var x = borderSize; x < w - borderSize; ++x)
@@ -1501,7 +1505,7 @@ public static class RcRegions
 
                 for (int i = c.index, ni = c.index + c.count; i < ni; ++i)
                     if (srcReg[i] > 0 && srcReg[i] < rid)
-                        srcReg[i] = sweeps[srcReg[i]].id;
+                        srcReg[i] = sweeps[srcReg[i]].ID;
             }
         }
 
@@ -1684,8 +1688,6 @@ public static class RcRegions
         var srcReg  = new int[chf.spanCount];
         var nsweeps = Math.Max(chf.width, chf.height);
         var sweeps  = new RcSweepSpan[nsweeps];
-        for (var i = 0; i < sweeps.Length; i++)
-            sweeps[i] = new RcSweepSpan();
 
         // Mark border regions.
         if (borderSize > 0)
@@ -1741,10 +1743,15 @@ public static class RcRegions
 
                     if (previd == 0)
                     {
-                        previd             = rid++;
-                        sweeps[previd].rid = previd;
-                        sweeps[previd].ns  = 0;
-                        sweeps[previd].nei = 0;
+                        previd = rid++;
+
+                        if (previd >= sweeps.Length)
+                            Array.Resize(ref sweeps, Math.Max(sweeps.Length * 2, previd + 1));
+
+                        ref var sweep = ref sweeps[previd];
+                        sweep.Rid = previd;
+                        sweep.Ns  = 0;
+                        sweep.Nei = 0;
                     }
 
                     // -y
@@ -1756,19 +1763,20 @@ public static class RcRegions
 
                         if (srcReg[ai] != 0 && (srcReg[ai] & RC_BORDER_REG) == 0 && chf.areas[i] == chf.areas[ai])
                         {
-                            var nr = srcReg[ai];
+                            var     nr    = srcReg[ai];
+                            ref var sweep = ref sweeps[previd];
 
-                            if (sweeps[previd].nei == 0 || sweeps[previd].nei == nr)
+                            if (sweep.Nei == 0 || sweep.Nei == nr)
                             {
-                                sweeps[previd].nei = nr;
-                                sweeps[previd].ns++;
+                                sweep.Nei = nr;
+                                sweep.Ns++;
                                 if (prev.Length <= nr)
-                                    Array.Resize(ref prev, prev.Length * 2);
+                                    Array.Resize(ref prev, Math.Max(prev.Length * 2, nr + 1));
 
                                 prev[nr]++;
                             }
                             else
-                                sweeps[previd].nei = RC_NULL_NEI;
+                                sweep.Nei = RC_NULL_NEI;
                         }
                     }
 
@@ -1778,10 +1786,10 @@ public static class RcRegions
 
             // Create unique ID.
             for (var i = 1; i < rid; ++i)
-                if (sweeps[i].nei != RC_NULL_NEI && sweeps[i].nei != 0 && prev[sweeps[i].nei] == sweeps[i].ns)
-                    sweeps[i].id = sweeps[i].nei;
+                if (sweeps[i].Nei != RC_NULL_NEI && sweeps[i].Nei != 0 && prev[sweeps[i].Nei] == sweeps[i].Ns)
+                    sweeps[i].ID = sweeps[i].Nei;
                 else
-                    sweeps[i].id = id++;
+                    sweeps[i].ID = id++;
 
             // Remap IDs
             for (var x = borderSize; x < w - borderSize; ++x)
@@ -1790,7 +1798,7 @@ public static class RcRegions
 
                 for (int i = c.index, ni = c.index + c.count; i < ni; ++i)
                     if (srcReg[i] > 0 && srcReg[i] < rid)
-                        srcReg[i] = sweeps[srcReg[i]].id;
+                        srcReg[i] = sweeps[srcReg[i]].ID;
             }
         }
 
