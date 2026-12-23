@@ -122,7 +122,8 @@ public static class RcAreas
         float SolidMaxDyWorld,
         bool  HasCenterOverlap,
         float CenterMinDyWorld,
-        float CenterMaxDyWorld
+        float CenterMaxDyWorld,
+        float MaxWalkableSlopeDyWorld
     );
 
     public static void ErodeWalkableAreaBySphere
@@ -131,7 +132,8 @@ public static class RcAreas
         RcHeightfield        solidHeightfield,
         RcCompactHeightfield compactHeightfield,
         float                sphereCenterY,
-        float                sphereRadius
+        float                sphereRadius,
+        float                walkableSlopeTan = 0f
     )
     {
         if (compactHeightfield.spanCount == 0 ||
@@ -141,6 +143,7 @@ public static class RcAreas
         var xSize  = compactHeightfield.width;
         var zSize  = compactHeightfield.height;
         var cs     = solidHeightfield.cs;
+        var ch     = solidHeightfield.ch;
         var halfCs = cs * 0.5f;
         var maxR   = (int)MathF.Ceiling((sphereRadius + halfCs) / cs);
         var rSq    = sphereRadius * sphereRadius;
@@ -154,19 +157,26 @@ public static class RcAreas
             for (var dz = -maxR; dz <= maxR; ++dz)
             for (var dx = -maxR; dx <= maxR; ++dx)
             {
-                var nearDx     = MathF.Max(0f, MathF.Abs(dx * cs) - halfCs);
-                var nearDz     = MathF.Max(0f, MathF.Abs(dz * cs) - halfCs);
+                var absDx      = MathF.Abs(dx * cs);
+                var absDz      = MathF.Abs(dz * cs);
+                var nearDx     = MathF.Max(0f, absDx - halfCs);
+                var nearDz     = MathF.Max(0f, absDz - halfCs);
                 var nearDistSq = (nearDx * nearDx) + (nearDz * nearDz);
 
                 if (nearDistSq >= rSq)
                     continue;
 
                 var solidHalfChord   = MathF.Sqrt(rSq - nearDistSq);
-                var centerDistSq     = (dx * cs * dx * cs) + (dz * cs * dz * cs);
+                var centerDistSq     = (absDx * absDx) + (absDz * absDz);
                 var hasCenterOverlap = centerDistSq < rSq;
                 var centerHalfChord = hasCenterOverlap ?
                                           MathF.Sqrt(rSq - centerDistSq) :
                                           0f;
+                var farDx = absDx + halfCs;
+                var farDz = absDz + halfCs;
+                var maxSlopeDyWorld = walkableSlopeTan > 0f ?
+                                          (MathF.Sqrt((farDx * farDx) + (farDz * farDz)) * walkableSlopeTan) + ch :
+                                          float.PositiveInfinity;
 
                 offsets[offsetCount++] = new
                 (
@@ -176,7 +186,8 @@ public static class RcAreas
                     sphereCenterY + solidHalfChord,
                     hasCenterOverlap,
                     sphereCenterY - centerHalfChord,
-                    sphereCenterY + centerHalfChord
+                    sphereCenterY + centerHalfChord,
+                    maxSlopeDyWorld
                 );
             }
 
@@ -228,20 +239,36 @@ public static class RcAreas
         for (var iz = minZ; iz <= maxZ; ++iz)
         for (var ix = minX; ix <= maxX; ++ix)
         {
-            var dx     = orig.X + ((ix + 0.5f) * cs) - centerX;
-            var dz     = orig.Z + ((iz + 0.5f) * cs) - centerZ;
-            var distSq = (dx * dx)                   + (dz * dz);
+            var cellMinX = orig.X   + (ix * cs);
+            var cellMaxX = cellMinX + cs;
+            var cellMinZ = orig.Z   + (iz * cs);
+            var cellMaxZ = cellMinZ + cs;
 
-            if (distSq >= rSq)
+            var closestX   = Math.Clamp(centerX, cellMinX, cellMaxX);
+            var closestZ   = Math.Clamp(centerZ, cellMinZ, cellMaxZ);
+            var nearDx     = centerX           - closestX;
+            var nearDz     = centerZ           - closestZ;
+            var nearDistSq = (nearDx * nearDx) + (nearDz * nearDz);
+
+            if (nearDistSq >= rSq)
                 continue;
 
             if (ix < 0 || iz < 0 || ix >= w || iz >= h)
                 return true;
 
-            var halfChord = MathF.Sqrt(rSq - distSq);
-            var ymin      = centerY - halfChord;
-            var ymax      = centerY + halfChord;
-            var spanIndex = solid.spans[ix + (iz * w)];
+            var solidHalfChord   = MathF.Sqrt(rSq - nearDistSq);
+            var solidYmin        = centerY                - solidHalfChord;
+            var solidYmax        = centerY                + solidHalfChord;
+            var centerDx         = cellMinX + (cs * 0.5f) - centerX;
+            var centerDz         = cellMinZ + (cs * 0.5f) - centerZ;
+            var centerDistSq     = (centerDx * centerDx)  + (centerDz * centerDz);
+            var hasCenterOverlap = centerDistSq < rSq;
+            var centerHalfChord = hasCenterOverlap ?
+                                      MathF.Sqrt(rSq - centerDistSq) :
+                                      0f;
+            var centerYmin = centerY - centerHalfChord;
+            var centerYmax = centerY + centerHalfChord;
+            var spanIndex  = solid.spans[ix + (iz * w)];
 
             while (spanIndex != 0)
             {
@@ -249,8 +276,15 @@ public static class RcAreas
                 var              symin = orig.Y + (s.smin * ch);
                 var              symax = orig.Y + (s.smax * ch);
 
-                if (symax > ymin &&
-                    symin < ymax)
+                if (s.area == RC_NULL_AREA)
+                {
+                    if (symax > solidYmin &&
+                        symin < solidYmax)
+                        return true;
+                }
+                else if (hasCenterOverlap   &&
+                         symax > centerYmin &&
+                         symin < centerYmax)
                     return true;
 
                 spanIndex = s.next;
@@ -424,9 +458,9 @@ public static class RcAreas
                         smin < solidMaxY)
                         return true;
                 }
-                else if (offset.HasCenterOverlap &&
-                         smax > centerMinY       &&
-                         smin < centerMaxY)
+                else if ((smin > solidMinY        && smin < solidMaxY)                                                        ||
+                         (smax > solidMinY        && smin < solidMaxY  && smax > footYWorld + offset.MaxWalkableSlopeDyWorld) ||
+                         (offset.HasCenterOverlap && smax > centerMinY && smin < centerMaxY))
                     return true;
 
                 spanIndex = s.next;
