@@ -19,10 +19,14 @@ public class DtTrajectorySampler
         {
             var ssmp = es.start.gsamples[i];
 
+            if (!ssmp.validHeight)
+                continue;
+
             foreach (var end in es.end)
             {
                 var esmp = end.gsamples[i];
-                if (!ssmp.validHeight || !esmp.validHeight)
+
+                if (!esmp.validHeight)
                     continue;
 
                 if (!SampleTrajectory(acfg, heightfield, ssmp.p, esmp.p, es.trajectory))
@@ -68,14 +72,25 @@ public class DtTrajectorySampler
                 return false;
         }
 
-        var cs       = Math.Min(acfg.cellSize, acfg.cellHeight);
+        var step     = MathF.Max(acfg.cellHeight, MathF.Min(acfg.cellSize, acfg.agentRadius * 0.5f));
         var d        = dist2D + MathF.Abs(deltaY);
-        var nsamples = Math.Max(3, 2 * (int)MathF.Ceiling(d / cs));
+        var nsamples = Math.Max(3, (int)MathF.Ceiling(d / step) + 1);
+        var invSteps = 1f / (nsamples - 1);
+
+        // 先按粗步长抽样，绝大多数被遮挡的轨迹可在前几次检测直接剪枝退出。
+        for (var i = 2; i < nsamples - 1; i += 4)
+        {
+            var p = tra.Apply(pa, pb, i * invSteps);
+            if (RcAreas.HasSphereSolidCollision(solid, p.X, p.Y + acfg.sphereCenterY, p.Z, acfg.agentRadius))
+                return false;
+        }
 
         for (var i = 1; i < nsamples - 1; ++i)
         {
-            var u = i / (float)(nsamples - 1);
-            var p = tra.Apply(pa, pb, u);
+            if ((i & 3) == 2)
+                continue;
+
+            var p = tra.Apply(pa, pb, i * invSteps);
             if (RcAreas.HasSphereSolidCollision(solid, p.X, p.Y + acfg.sphereCenterY, p.Z, acfg.agentRadius))
                 return false;
         }

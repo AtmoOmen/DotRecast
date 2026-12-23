@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using DotRecast.Core.Numerics;
 using DotRecast.Recast;
 
@@ -6,6 +7,14 @@ namespace DotRecast.Detour.Extras.Jumplink;
 
 public class DtNavMeshGroundSampler : DtAbstractGroundSampler
 {
+    private readonly record struct SegmentPolyCandidate
+    (
+        DtMeshTile Tile,
+        int        PolyIndex
+    );
+
+    private readonly SegmentPolyCollector collector = new();
+
     public override void Sample
     (
         DtJumpLinkBuilderConfig acfg,
@@ -29,8 +38,115 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
             return;
         }
 
-        var query = new HeightQuery(navMeshQuery, acfg.cellSize);
-        SampleGround(acfg, es, query.Sample);
+        var cs        = acfg.cellSize;
+        var dist      = MathF.Sqrt(RcVec.Dist2DSqr(es.start.p, es.start.q));
+        var ngsamples = Math.Max(2, (int)MathF.Ceiling(dist / cs));
+        var navMesh   = navMeshQuery.GetAttachedNavMesh();
+
+        if (!SampleSegmentBatched(navMeshQuery, navMesh, cs, es.start, ngsamples))
+        {
+            foreach (var end in es.end)
+                InitEmptySegment(end, ngsamples);
+
+            return;
+        }
+
+        foreach (var end in es.end)
+            SampleSegmentBatched(navMeshQuery, navMesh, cs, end, ngsamples);
+    }
+
+    private bool SampleSegmentBatched
+    (
+        DtNavMeshQuery  navMeshQuery,
+        DtNavMesh       navMesh,
+        float           cellSize,
+        DtGroundSegment seg,
+        int             nsamples
+    )
+    {
+        seg.gsamples = new DtGroundSample[nsamples];
+
+        var minX   = MathF.Min(seg.p.X, seg.q.X);
+        var maxX   = MathF.Max(seg.p.X, seg.q.X);
+        var minY   = MathF.Min(seg.p.Y, seg.q.Y);
+        var maxY   = MathF.Max(seg.p.Y, seg.q.Y) + seg.height;
+        var minZ   = MathF.Min(seg.p.Z, seg.q.Z);
+        var maxZ   = MathF.Max(seg.p.Z, seg.q.Z);
+        var center = new RcVec3f((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
+        var halfExtents = new RcVec3f
+        (
+            ((maxX - minX) * 0.5f) + cellSize,
+            (maxY - minY) * 0.5f,
+            ((maxZ - minZ) * 0.5f) + cellSize
+        );
+
+        collector.Clear();
+        navMeshQuery.QueryPolygons(center, halfExtents, DtQueryNoOpFilter.Shared, collector);
+
+        var candidates = collector.Candidates;
+        var invSteps   = 1f / (nsamples - 1);
+
+        if (candidates.Count == 0)
+        {
+            for (var i = 0; i < nsamples; ++i)
+            {
+                var pt = RcVec3f.Lerp(seg.p, seg.q, i * invSteps);
+                seg.gsamples[i] = new()
+                {
+                    p = pt
+                };
+            }
+
+            return false;
+        }
+
+        var anyValid = false;
+
+        for (var i = 0; i < nsamples; ++i)
+        {
+            var pt      = RcVec3f.Lerp(seg.p, seg.q, i * invSteps);
+            var height  = pt.Y;
+            var ceiling = pt.Y + seg.height;
+
+            foreach (var (tile, polyIndex) in candidates)
+            {
+                if (navMesh.GetPolyHeight(tile, tile.data.polys[polyIndex], pt, out var h) &&
+                    h > height                                                             &&
+                    h < ceiling)
+                {
+                    height = h;
+                }
+            }
+
+            var valid = height > pt.Y;
+            anyValid |= valid;
+
+            seg.gsamples[i] = new()
+            {
+                p           = new(pt.X, height, pt.Z),
+                validHeight = valid
+            };
+        }
+
+        return anyValid;
+    }
+
+    private static void InitEmptySegment
+    (
+        DtGroundSegment seg,
+        int             nsamples
+    )
+    {
+        seg.gsamples = new DtGroundSample[nsamples];
+        var invSteps = 1f / (nsamples - 1);
+
+        for (var i = 0; i < nsamples; ++i)
+        {
+            seg.gsamples[i] = new()
+            {
+                p = RcVec3f.Lerp(seg.p, seg.q, i * invSteps)
+            };
+        }
     }
 
     public static DtNavMeshQuery CreateQuery
@@ -76,31 +192,12 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
                    new DtNavMeshQuery(mesh);
     }
 
-    private sealed class HeightQuery
-    (
-        DtNavMeshQuery navMeshQuery,
-        float          cellSize
-    ) : IDtPolyQuery
+    private sealed class SegmentPolyCollector : IDtPolyQuery
     {
-        private RcVec3f position;
-        private float   height;
-        private float   ceiling;
+        public List<SegmentPolyCandidate> Candidates { get; } = [];
 
-        public bool Sample
-        (
-            RcVec3f   point,
-            float     heightRange,
-            out float result
-        )
-        {
-            position = point;
-            height   = point.Y;
-            ceiling  = point.Y + heightRange;
-
-            navMeshQuery.QueryPolygons(point, new RcVec3f(cellSize, heightRange, cellSize), DtQueryNoOpFilter.Shared, this);
-            result = height;
-            return height > point.Y;
-        }
+        public void Clear() =>
+            Candidates.Clear();
 
         public void Process
         (
@@ -110,18 +207,8 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
             int                count
         )
         {
-            var navMesh   = navMeshQuery.GetAttachedNavMesh();
-            var tilePolys = tile.data.polys;
-
             for (var i = 0; i < count; ++i)
-            {
-                if (navMesh.GetPolyHeight(tile, tilePolys[polys[i]], position, out var candidate) &&
-                    candidate > height                                                            &&
-                    candidate < ceiling)
-                {
-                    height = candidate;
-                }
-            }
+                Candidates.Add(new(tile, polys[i]));
         }
     }
 }

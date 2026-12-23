@@ -200,7 +200,7 @@ public class DtNavMeshQuery
     /**
      * Returns random location on navmesh within the reach of specified location. Polygons are chosen weighted by area.
      * The search runs in linear related to number of polygon. The location is strictly constrained by the circle.
-     * 
+     *
      * @param startRef
      * The reference id of the polygon where the search starts.
      * @param centerPos
@@ -650,22 +650,25 @@ public class DtNavMeshQuery
             bmax.Z = (int)((qfac * maxz) + 1) | 1;
 
             // Traverse tree
-            var @base = m_nav.GetPolyRefBase(tile);
+            var @base     = m_nav.GetPolyRefBase(tile);
+            var bvTree    = tile.data.bvTree;
+            var tilePolys = tile.data.polys;
 
             while (nodeIndex < end)
             {
-                var node       = tile.data.bvTree[nodeIndex];
-                var overlap    = OverlapQuantBounds(bmin, bmax, node.bmin, node.bmax);
-                var isLeafNode = node.i >= 0;
+                ref readonly var node       = ref bvTree[nodeIndex];
+                var              overlap    = OverlapQuantBounds(bmin, bmax, node.bmin, node.bmax);
+                var              isLeafNode = node.i >= 0;
 
                 if (isLeafNode && overlap)
                 {
-                    var refs = @base | node.i;
+                    var poly = tilePolys[node.i];
+                    var refs = @base | (uint)node.i;
 
-                    if (filter.PassFilter(refs, tile, tile.data.polys[node.i]))
+                    if (filter.PassFilter(refs, tile, poly))
                     {
                         polyRefs[n] = refs;
-                        polys[n]    = tile.data.polys[node.i].index;
+                        polys[n]    = poly.index;
 
                         if (n == batchSize - 1)
                         {

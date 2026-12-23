@@ -19,6 +19,7 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Collections.Generic;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 
@@ -1196,6 +1197,15 @@ public static class RcMeshs
         var indices = new int[maxVertsPerCont];
         var tris    = new int[maxVertsPerCont       * 3];
         var polys   = new int[(maxVertsPerCont + 1) * nvp];
+        var polyAdj = nvp > 3 ?
+                          new int[(maxVertsPerCont + 1) * nvp] :
+                          [];
+        var polyVertCount = nvp > 3 ?
+                                new int[maxVertsPerCont] :
+                                [];
+        var edgeLookup = nvp > 3 ?
+                             new Dictionary<ulong, long>() :
+                             null;
 
         var tmpPoly = maxVertsPerCont * nvp;
 
@@ -1274,22 +1284,98 @@ public static class RcMeshs
                 continue;
 
             // Merge polygons.
-            if (nvp > 3)
+            if (nvp    > 3 &&
+                npolys > 1)
             {
+                Array.Fill(polyAdj,       -1, 0, npolys * nvp);
+                Array.Fill(polyVertCount, 3,  0, npolys);
+                edgeLookup!.Clear();
+
+                for (var j = 0; j < npolys; ++j)
+                {
+                    var pj = j * nvp;
+
+                    for (var e = 0; e < 3; ++e)
+                    {
+                        var v0 = polys[pj + e];
+                        var v1 = polys[pj +
+                                       (e == 2 ?
+                                            0 :
+                                            e + 1)];
+                        var key = v0 < v1 ?
+                                      ((ulong)(uint)v0 << 32) | (uint)v1 :
+                                      ((ulong)(uint)v1 << 32) | (uint)v0;
+
+                        if (edgeLookup.TryGetValue(key, out var packed))
+                        {
+                            var otherPoly = (int)(packed >> 32);
+                            var otherEdge = (int)(uint)packed;
+                            polyAdj[pj                + e]         = otherPoly;
+                            polyAdj[(otherPoly * nvp) + otherEdge] = j;
+                        }
+                        else
+                            edgeLookup[key] = ((long)j << 32) | (uint)e;
+                    }
+                }
+
                 for (;;)
                 {
-                    // Find best polygons to merge.
+                    // Find best polygons to merge via shared-edge adjacency.
                     var bestMergeVal = 0;
                     int bestPa       = 0, bestPb = 0, bestEa = 0, bestEb = 0;
 
-                    for (var j = 0; j < npolys - 1; ++j)
+                    for (var j = 0; j < npolys; ++j)
                     {
+                        var na = polyVertCount[j];
                         var pj = j * nvp;
 
-                        for (var k = j + 1; k < npolys; ++k)
+                        for (var ea = 0; ea < na; ++ea)
                         {
+                            var k = polyAdj[pj + ea];
+
+                            if (k <= j)
+                                continue;
+
+                            var nb = polyVertCount[k];
+
+                            if (na + nb - 2 > nvp)
+                                continue;
+
                             var pk = k * nvp;
-                            var v  = GetPolyMergeValue(polys, pj, pk, mesh.verts, out var ea, out var eb, nvp);
+                            var eb = -1;
+
+                            for (var e = 0; e < nb; ++e)
+                            {
+                                if (polyAdj[pk + e] != j)
+                                    continue;
+
+                                eb = e;
+                                break;
+                            }
+
+                            if (eb < 0)
+                                continue;
+
+                            var va = polys[pj + ((ea + na - 1) % na)];
+                            var vb = polys[pj + ea];
+                            var vc = polys[pk + ((eb + 2) % nb)];
+
+                            if (!Uleft(mesh.verts, va * 3, vb * 3, vc * 3))
+                                continue;
+
+                            va = polys[pk + ((eb + nb - 1) % nb)];
+                            vb = polys[pk + eb];
+                            vc = polys[pj + ((ea + 2) % na)];
+
+                            if (!Uleft(mesh.verts, va * 3, vb * 3, vc * 3))
+                                continue;
+
+                            va = polys[pj + ea];
+                            vb = polys[pj + ((ea + 1) % na)];
+
+                            var dx = mesh.verts[(va * 3) + 0] - mesh.verts[(vb * 3) + 0];
+                            var dy = mesh.verts[(va * 3) + 2] - mesh.verts[(vb * 3) + 2];
+                            var v  = (dx * dx)                + (dy * dy);
 
                             if (v > bestMergeVal)
                             {
@@ -1304,13 +1390,82 @@ public static class RcMeshs
 
                     if (bestMergeVal > 0)
                     {
-                        // Found best, merge.
+                        // Found best, merge vertices and edge adjacency together.
                         var pa = bestPa * nvp;
                         var pb = bestPb * nvp;
-                        MergePolyVerts(polys, pa, pb, bestEa, bestEb, tmpPoly, nvp);
-                        var lastPoly = (npolys - 1) * nvp;
-                        if (pb != lastPoly)
-                            RcArrays.Copy(polys, lastPoly, polys, pb, nvp);
+                        var na = polyVertCount[bestPa];
+                        var nb = polyVertCount[bestPb];
+                        var n  = 0;
+
+                        Array.Fill(polys,   RC_MESH_NULL_IDX, tmpPoly, nvp);
+                        Array.Fill(polyAdj, -1,               tmpPoly, nvp);
+
+                        for (var e = 0; e < na - 1; ++e)
+                        {
+                            var src = (bestEa + 1 + e) % na;
+                            polys[tmpPoly + n] = polys[pa + src];
+                            var nei = polyAdj[pa + src];
+                            polyAdj[tmpPoly + n] = nei == bestPa || nei == bestPb ?
+                                                       -1 :
+                                                       nei;
+                            n++;
+                        }
+
+                        for (var e = 0; e < nb - 1; ++e)
+                        {
+                            var src = (bestEb + 1 + e) % nb;
+                            polys[tmpPoly + n] = polys[pb + src];
+                            var nei = polyAdj[pb + src];
+                            polyAdj[tmpPoly + n] = nei == bestPa || nei == bestPb ?
+                                                       -1 :
+                                                       nei;
+                            n++;
+                        }
+
+                        RcArrays.Copy(polys,   tmpPoly, polys,   pa, nvp);
+                        RcArrays.Copy(polyAdj, tmpPoly, polyAdj, pa, nvp);
+                        polyVertCount[bestPa] = n;
+
+                        for (var e = 0; e < n; ++e)
+                        {
+                            var nei = polyAdj[pa + e];
+
+                            if (nei < 0)
+                                continue;
+
+                            var pNei = nei * nvp;
+                            var nNei = polyVertCount[nei];
+
+                            for (var ne = 0; ne < nNei; ++ne)
+                                if (polyAdj[pNei + ne] == bestPb)
+                                    polyAdj[pNei + ne] = bestPa;
+                        }
+
+                        var lastIndex = npolys - 1;
+
+                        if (bestPb != lastIndex)
+                        {
+                            var lastPoly = lastIndex * nvp;
+                            RcArrays.Copy(polys,   lastPoly, polys,   pb, nvp);
+                            RcArrays.Copy(polyAdj, lastPoly, polyAdj, pb, nvp);
+                            var lastCount = polyVertCount[lastIndex];
+                            polyVertCount[bestPb] = lastCount;
+
+                            for (var e = 0; e < lastCount; ++e)
+                            {
+                                var nei = polyAdj[pb + e];
+
+                                if (nei < 0)
+                                    continue;
+
+                                var pNei = nei * nvp;
+                                var nNei = polyVertCount[nei];
+
+                                for (var ne = 0; ne < nNei; ++ne)
+                                    if (polyAdj[pNei + ne] == lastIndex)
+                                        polyAdj[pNei + ne] = bestPb;
+                            }
+                        }
 
                         npolys--;
                     }

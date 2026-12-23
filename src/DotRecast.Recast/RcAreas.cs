@@ -116,14 +116,14 @@ public static class RcAreas
 
     private readonly record struct SphereColumnOffset
     (
-        int   Dx,
-        int   Dz,
-        float SolidMinDyWorld,
-        float SolidMaxDyWorld,
-        bool  HasCenterOverlap,
-        float CenterMinDyWorld,
-        float CenterMaxDyWorld,
-        float MaxWalkableSlopeDyWorld
+        int  Dx,
+        int  Dz,
+        int  SolidMinDyVoxel,
+        int  SolidMaxDyVoxel,
+        bool HasCenterOverlap,
+        int  CenterMinDyVoxel,
+        int  CenterMaxDyVoxel,
+        int  MaxWalkableSlopeDyVoxel
     );
 
     public static void ErodeWalkableAreaBySphere
@@ -144,6 +144,7 @@ public static class RcAreas
         var zSize  = compactHeightfield.height;
         var cs     = solidHeightfield.cs;
         var ch     = solidHeightfield.ch;
+        var invCh  = 1f / ch;
         var halfCs = cs * 0.5f;
         var maxR   = (int)MathF.Ceiling((sphereRadius + halfCs) / cs);
         var rSq    = sphereRadius * sphereRadius;
@@ -174,24 +175,26 @@ public static class RcAreas
                                           0f;
                 var farDx = absDx + halfCs;
                 var farDz = absDz + halfCs;
-                var maxSlopeDyWorld = walkableSlopeTan > 0f ?
-                                          (MathF.Sqrt((farDx * farDx) + (farDz * farDz)) * walkableSlopeTan) + ch :
-                                          float.PositiveInfinity;
+                var maxSlopeDyVoxel = walkableSlopeTan > 0f ?
+                                          (int)MathF.Floor(((MathF.Sqrt((farDx * farDx) + (farDz * farDz)) * walkableSlopeTan) + ch) * invCh) :
+                                          int.MaxValue;
 
                 offsets[offsetCount++] = new
                 (
                     dx,
                     dz,
-                    sphereCenterY - solidHalfChord,
-                    sphereCenterY + solidHalfChord,
+                    (int)MathF.Floor((sphereCenterY   - solidHalfChord) * invCh),
+                    (int)MathF.Ceiling((sphereCenterY + solidHalfChord) * invCh),
                     hasCenterOverlap,
-                    sphereCenterY - centerHalfChord,
-                    sphereCenterY + centerHalfChord,
-                    maxSlopeDyWorld
+                    (int)MathF.Floor((sphereCenterY   - centerHalfChord) * invCh),
+                    (int)MathF.Ceiling((sphereCenterY + centerHalfChord) * invCh),
+                    maxSlopeDyVoxel
                 );
             }
 
             using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
+
+            var offsetSpan = offsets.AsSpan(0, offsetCount);
 
             for (var z = 0; z < zSize; ++z)
             for (var x = 0; x < xSize; ++x)
@@ -205,7 +208,7 @@ public static class RcAreas
 
                     var y = compactHeightfield.spans[spanIndex].y;
 
-                    if (HasSphereSolidOverlap(solidHeightfield, x, z, y, offsets.AsSpan(0, offsetCount)))
+                    if (HasSphereSolidOverlap(solidHeightfield, x, z, y, offsetSpan))
                         compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
                 }
             }
@@ -225,69 +228,108 @@ public static class RcAreas
         float         radius
     )
     {
-        var w    = solid.width;
-        var h    = solid.height;
-        var cs   = solid.cs;
-        var ch   = solid.ch;
-        var orig = solid.bmin;
-        var rSq  = radius * radius;
-        var minX = (int)MathF.Floor((centerX          - radius - orig.X) / cs);
-        var maxX = (int)MathF.Floor((centerX + radius - orig.X)          / cs);
-        var minZ = (int)MathF.Floor((centerZ          - radius - orig.Z) / cs);
-        var maxZ = (int)MathF.Floor((centerZ + radius - orig.Z)          / cs);
+        var w              = solid.width;
+        var h              = solid.height;
+        var cs             = solid.cs;
+        var invCs          = 1f / cs;
+        var invCh          = 1f / solid.ch;
+        var halfCs         = cs * 0.5f;
+        var orig           = solid.bmin;
+        var relCenterY     = centerY - orig.Y;
+        var rSq            = radius * radius;
+        var minX           = (int)MathF.Floor((centerX          - radius - orig.X) * invCs);
+        var maxX           = (int)MathF.Floor((centerX + radius - orig.X)          * invCs);
+        var minZ           = (int)MathF.Floor((centerZ          - radius - orig.Z) * invCs);
+        var maxZ           = (int)MathF.Floor((centerZ + radius - orig.Z)          * invCs);
+        var sphereMinVoxel = (int)MathF.Floor((relCenterY       - radius)          * invCh);
+        var sphereMaxVoxel = (int)MathF.Ceiling((relCenterY     + radius)          * invCh);
+        var spans          = solid.spans;
 
         for (var iz = minZ; iz <= maxZ; ++iz)
-        for (var ix = minX; ix <= maxX; ++ix)
         {
-            var cellMinX = orig.X   + (ix * cs);
-            var cellMaxX = cellMinX + cs;
             var cellMinZ = orig.Z   + (iz * cs);
             var cellMaxZ = cellMinZ + cs;
+            var closestZ = Math.Clamp(centerZ, cellMinZ, cellMaxZ);
+            var nearDz   = centerZ - closestZ;
+            var nearDzSq = nearDz * nearDz;
 
-            var closestX   = Math.Clamp(centerX, cellMinX, cellMaxX);
-            var closestZ   = Math.Clamp(centerZ, cellMinZ, cellMaxZ);
-            var nearDx     = centerX           - closestX;
-            var nearDz     = centerZ           - closestZ;
-            var nearDistSq = (nearDx * nearDx) + (nearDz * nearDz);
-
-            if (nearDistSq >= rSq)
+            if (nearDzSq >= rSq)
                 continue;
 
-            if (ix < 0 || iz < 0 || ix >= w || iz >= h)
-                return true;
+            var centerDz   = cellMinZ + halfCs - centerZ;
+            var centerDzSq = centerDz * centerDz;
+            var izValid    = (uint)iz < (uint)h;
+            var rowOffset  = iz * w;
 
-            var solidHalfChord   = MathF.Sqrt(rSq - nearDistSq);
-            var solidYmin        = centerY                - solidHalfChord;
-            var solidYmax        = centerY                + solidHalfChord;
-            var centerDx         = cellMinX + (cs * 0.5f) - centerX;
-            var centerDz         = cellMinZ + (cs * 0.5f) - centerZ;
-            var centerDistSq     = (centerDx * centerDx)  + (centerDz * centerDz);
-            var hasCenterOverlap = centerDistSq < rSq;
-            var centerHalfChord = hasCenterOverlap ?
-                                      MathF.Sqrt(rSq - centerDistSq) :
-                                      0f;
-            var centerYmin = centerY - centerHalfChord;
-            var centerYmax = centerY + centerHalfChord;
-            var spanIndex  = solid.spans[ix + (iz * w)];
-
-            while (spanIndex != 0)
+            for (var ix = minX; ix <= maxX; ++ix)
             {
-                ref readonly var s     = ref solid.Span(spanIndex);
-                var              symin = orig.Y + (s.smin * ch);
-                var              symax = orig.Y + (s.smax * ch);
+                var cellMinX   = orig.X   + (ix * cs);
+                var cellMaxX   = cellMinX + cs;
+                var closestX   = Math.Clamp(centerX, cellMinX, cellMaxX);
+                var nearDx     = centerX           - closestX;
+                var nearDistSq = (nearDx * nearDx) + nearDzSq;
 
-                if (s.area == RC_NULL_AREA)
-                {
-                    if (symax > solidYmin &&
-                        symin < solidYmax)
-                        return true;
-                }
-                else if (hasCenterOverlap   &&
-                         symax > centerYmin &&
-                         symin < centerYmax)
+                if (nearDistSq >= rSq)
+                    continue;
+
+                if (!izValid ||
+                    (uint)ix >= (uint)w)
                     return true;
 
-                spanIndex = s.next;
+                var spanIndex = spans[ix + rowOffset];
+
+                while (spanIndex                  != 0 &&
+                       solid.Span(spanIndex).smax <= sphereMinVoxel)
+                    spanIndex = solid.Span(spanIndex).next;
+
+                if (spanIndex                  == 0 ||
+                    solid.Span(spanIndex).smin >= sphereMaxVoxel)
+                    continue;
+
+                var solidHalfChord = MathF.Sqrt(rSq - nearDistSq);
+                var solidMinVoxel  = (int)MathF.Floor((relCenterY   - solidHalfChord) * invCh);
+                var solidMaxVoxel  = (int)MathF.Ceiling((relCenterY + solidHalfChord) * invCh);
+
+                var centerChecked    = false;
+                var hasCenterOverlap = false;
+                var centerMinVoxel   = 0;
+                var centerMaxVoxel   = 0;
+
+                while (spanIndex != 0)
+                {
+                    ref readonly var s = ref solid.Span(spanIndex);
+
+                    if (s.smin >= solidMaxVoxel)
+                        break;
+
+                    if (s.smax > solidMinVoxel)
+                    {
+                        if (s.area == RC_NULL_AREA)
+                            return true;
+
+                        if (!centerChecked)
+                        {
+                            centerChecked = true;
+                            var centerDx     = cellMinX + halfCs     - centerX;
+                            var centerDistSq = (centerDx * centerDx) + centerDzSq;
+                            hasCenterOverlap = centerDistSq < rSq;
+
+                            if (hasCenterOverlap)
+                            {
+                                var centerHalfChord = MathF.Sqrt(rSq - centerDistSq);
+                                centerMinVoxel = (int)MathF.Floor((relCenterY   - centerHalfChord) * invCh);
+                                centerMaxVoxel = (int)MathF.Ceiling((relCenterY + centerHalfChord) * invCh);
+                            }
+                        }
+
+                        if (hasCenterOverlap        &&
+                            s.smax > centerMinVoxel &&
+                            s.smin < centerMaxVoxel)
+                            return true;
+                    }
+
+                    spanIndex = s.next;
+                }
             }
         }
 
@@ -424,44 +466,46 @@ public static class RcAreas
         ReadOnlySpan<SphereColumnOffset> offsets
     )
     {
-        var w          = solidHeightfield.width;
-        var h          = solidHeightfield.height;
-        var ch         = solidHeightfield.ch;
-        var footYWorld = footY * ch;
+        var w     = solidHeightfield.width;
+        var h     = solidHeightfield.height;
+        var spans = solidHeightfield.spans;
 
         foreach (ref readonly var offset in offsets)
         {
             var nx = x + offset.Dx;
             var nz = z + offset.Dz;
 
-            if (nx < 0  ||
-                nz < 0  ||
-                nx >= w ||
-                nz >= h)
+            if ((uint)nx >= (uint)w ||
+                (uint)nz >= (uint)h)
                 return true;
 
-            var solidMinY  = footYWorld + offset.SolidMinDyWorld;
-            var solidMaxY  = footYWorld + offset.SolidMaxDyWorld;
-            var centerMinY = footYWorld + offset.CenterMinDyWorld;
-            var centerMaxY = footYWorld + offset.CenterMaxDyWorld;
-            var spanIndex  = solidHeightfield.spans[nx + (nz * w)];
+            var spanIndex = spans[nx + (nz * w)];
+
+            if (spanIndex == 0)
+                continue;
+
+            var solidMinY  = footY + offset.SolidMinDyVoxel;
+            var solidMaxY  = footY + offset.SolidMaxDyVoxel;
+            var centerMinY = footY + offset.CenterMinDyVoxel;
+            var centerMaxY = footY + offset.CenterMaxDyVoxel;
 
             while (spanIndex != 0)
             {
-                ref readonly var s    = ref solidHeightfield.Span(spanIndex);
-                var              smax = s.smax * ch;
-                var              smin = s.smin * ch;
+                ref readonly var s = ref solidHeightfield.Span(spanIndex);
 
-                if (s.area == RC_NULL_AREA)
+                if (s.smin >= solidMaxY)
+                    break;
+
+                if (s.smax > solidMinY)
                 {
-                    if (smax > solidMinY &&
-                        smin < solidMaxY)
+                    if (s.area == RC_NULL_AREA)
+                        return true;
+
+                    if (s.smin         > solidMinY                      ||
+                        s.smax - footY > offset.MaxWalkableSlopeDyVoxel ||
+                        (offset.HasCenterOverlap && s.smax > centerMinY && s.smin < centerMaxY))
                         return true;
                 }
-                else if ((smin > solidMinY        && smin < solidMaxY)                                                        ||
-                         (smax > solidMinY        && smin < solidMaxY  && smax > footYWorld + offset.MaxWalkableSlopeDyWorld) ||
-                         (offset.HasCenterOverlap && smax > centerMinY && smin < centerMaxY))
-                    return true;
 
                 spanIndex = s.next;
             }
