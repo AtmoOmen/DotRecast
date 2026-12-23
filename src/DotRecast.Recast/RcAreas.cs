@@ -116,10 +116,10 @@ public static class RcAreas
 
     private readonly record struct SphereColumnOffset
     (
-        int Dx,
-        int Dz,
-        int MinDy,
-        int MaxDy
+        int   Dx,
+        int   Dz,
+        float MinDyWorld,
+        float MaxDyWorld
     );
 
     public static void ErodeWalkableAreaBySphere
@@ -138,7 +138,6 @@ public static class RcAreas
         var xSize = compactHeightfield.width;
         var zSize = compactHeightfield.height;
         var cs    = solidHeightfield.cs;
-        var ch    = solidHeightfield.ch;
         var maxR  = (int)MathF.Ceiling(sphereRadius / cs);
         var rSq   = sphereRadius * sphereRadius;
 
@@ -157,9 +156,7 @@ public static class RcAreas
                     continue;
 
                 var halfChord = MathF.Sqrt(rSq - distSq);
-                var minDy     = (int)MathF.Floor((sphereCenterY   - halfChord) / ch);
-                var maxDy     = (int)MathF.Ceiling((sphereCenterY + halfChord) / ch);
-                offsets[offsetCount++] = new(dx, dz, minDy, maxDy);
+                offsets[offsetCount++] = new(dx, dz, sphereCenterY - halfChord, sphereCenterY + halfChord);
             }
 
             using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
@@ -185,6 +182,61 @@ public static class RcAreas
         {
             ArrayPool<SphereColumnOffset>.Shared.Return(offsets);
         }
+    }
+
+    public static bool HasSphereSolidCollision
+    (
+        RcHeightfield solid,
+        float         centerX,
+        float         centerY,
+        float         centerZ,
+        float         radius
+    )
+    {
+        var w    = solid.width;
+        var h    = solid.height;
+        var cs   = solid.cs;
+        var ch   = solid.ch;
+        var orig = solid.bmin;
+        var rSq  = radius * radius;
+        var minX = (int)MathF.Floor((centerX          - radius - orig.X) / cs);
+        var maxX = (int)MathF.Floor((centerX + radius - orig.X)          / cs);
+        var minZ = (int)MathF.Floor((centerZ          - radius - orig.Z) / cs);
+        var maxZ = (int)MathF.Floor((centerZ + radius - orig.Z)          / cs);
+
+        for (var iz = minZ; iz <= maxZ; ++iz)
+        for (var ix = minX; ix <= maxX; ++ix)
+        {
+            var dx     = orig.X + ((ix + 0.5f) * cs) - centerX;
+            var dz     = orig.Z + ((iz + 0.5f) * cs) - centerZ;
+            var distSq = (dx * dx)                   + (dz * dz);
+
+            if (distSq >= rSq)
+                continue;
+
+            if (ix < 0 || iz < 0 || ix >= w || iz >= h)
+                return true;
+
+            var halfChord = MathF.Sqrt(rSq - distSq);
+            var ymin      = centerY - halfChord;
+            var ymax      = centerY + halfChord;
+            var spanIndex = solid.spans[ix + (iz * w)];
+
+            while (spanIndex != 0)
+            {
+                ref readonly var s     = ref solid.Span(spanIndex);
+                var              symin = orig.Y + (s.smin * ch);
+                var              symax = orig.Y + (s.smax * ch);
+
+                if (symax > ymin &&
+                    symin < ymax)
+                    return true;
+
+                spanIndex = s.next;
+            }
+        }
+
+        return false;
     }
 
     private static void PropagateBoundaryDistance
@@ -317,8 +369,10 @@ public static class RcAreas
         ReadOnlySpan<SphereColumnOffset> offsets
     )
     {
-        var w = solidHeightfield.width;
-        var h = solidHeightfield.height;
+        var w          = solidHeightfield.width;
+        var h          = solidHeightfield.height;
+        var ch         = solidHeightfield.ch;
+        var footYWorld = footY * ch;
 
         foreach (ref readonly var offset in offsets)
         {
@@ -331,16 +385,16 @@ public static class RcAreas
                 nz >= h)
                 return true;
 
-            var bodyMinY  = footY + offset.MinDy;
-            var bodyMaxY  = footY + offset.MaxDy;
+            var bodyMinY  = footYWorld + offset.MinDyWorld;
+            var bodyMaxY  = footYWorld + offset.MaxDyWorld;
             var spanIndex = solidHeightfield.spans[nx + (nz * w)];
 
             while (spanIndex != 0)
             {
                 ref readonly var s = ref solidHeightfield.Span(spanIndex);
 
-                if (s.smax > bodyMinY &&
-                    s.smin < bodyMaxY)
+                if (s.smax * ch > bodyMinY &&
+                    s.smin * ch < bodyMaxY)
                     return true;
 
                 spanIndex = s.next;

@@ -6,7 +6,7 @@ namespace DotRecast.Detour.Extras.Jumplink;
 
 public class DtTrajectorySampler
 {
-    public void Sample
+    public static void Sample
     (
         DtJumpLinkBuilderConfig acfg,
         RcHeightfield           heightfield,
@@ -47,78 +47,39 @@ public class DtTrajectorySampler
         if (time <= 0)
             return false;
 
-        var speed = RcVec.Dist2D(pa, pb) / time;
+        var dist2D = RcVec.Dist2D(pa, pb);
+        var speed  = dist2D / time;
         if (speed < acfg.minHorizontalSpeed || speed > acfg.maxHorizontalSpeed)
             return false;
 
-        var cs            = Math.Min(acfg.cellSize, acfg.cellHeight);
-        var d             = RcVec.Dist2D(pa, pb) + MathF.Abs(pa.Y - pb.Y);
-        var nsamples      = Math.Max(2, 2 * (int)MathF.Ceiling(d / cs));
-        var sphereCenterY = acfg.agentHeight - acfg.agentRadius;
+        var deltaY = pb.Y - pa.Y;
 
-        for (var i = 0; i < nsamples; ++i)
+        if (deltaY                  > 0f &&
+            acfg.minHorizontalSpeed > 0f &&
+            acfg.gravity            > 0f)
+        {
+            var discriminant = (acfg.verticalSpeed * acfg.verticalSpeed) - (2f * acfg.gravity * deltaY);
+            if (discriminant < 0f)
+                return false;
+
+            var riseTime = (acfg.verticalSpeed - MathF.Sqrt(discriminant)) / acfg.gravity;
+            var minDist  = (acfg.minHorizontalSpeed * riseTime) + acfg.agentRadius;
+            if (dist2D < minDist)
+                return false;
+        }
+
+        var cs       = Math.Min(acfg.cellSize, acfg.cellHeight);
+        var d        = dist2D + MathF.Abs(deltaY);
+        var nsamples = Math.Max(3, 2 * (int)MathF.Ceiling(d / cs));
+
+        for (var i = 1; i < nsamples - 1; ++i)
         {
             var u = i / (float)(nsamples - 1);
             var p = tra.Apply(pa, pb, u);
-            if (HasSphereCollision(solid, p.X, p.Y + sphereCenterY, p.Z, acfg.agentRadius))
+            if (RcAreas.HasSphereSolidCollision(solid, p.X, p.Y + acfg.sphereCenterY, p.Z, acfg.agentRadius))
                 return false;
         }
 
         return true;
-    }
-
-    private static bool HasSphereCollision
-    (
-        RcHeightfield solid,
-        float         centerX,
-        float         centerY,
-        float         centerZ,
-        float         radius
-    )
-    {
-        var w    = solid.width;
-        var h    = solid.height;
-        var cs   = solid.cs;
-        var ch   = solid.ch;
-        var orig = solid.bmin;
-        var rSq  = radius * radius;
-        var minX = (int)MathF.Floor((centerX          - radius - orig.X) / cs);
-        var maxX = (int)MathF.Floor((centerX + radius - orig.X)          / cs);
-        var minZ = (int)MathF.Floor((centerZ          - radius - orig.Z) / cs);
-        var maxZ = (int)MathF.Floor((centerZ + radius - orig.Z)          / cs);
-
-        for (var iz = minZ; iz <= maxZ; ++iz)
-        for (var ix = minX; ix <= maxX; ++ix)
-        {
-            var dx     = orig.X + ((ix + 0.5f) * cs) - centerX;
-            var dz     = orig.Z + ((iz + 0.5f) * cs) - centerZ;
-            var distSq = (dx * dx)                   + (dz * dz);
-
-            if (distSq >= rSq)
-                continue;
-
-            if (ix < 0 || iz < 0 || ix >= w || iz >= h)
-                return true;
-
-            var halfChord = MathF.Sqrt(rSq - distSq);
-            var ymin      = centerY - halfChord;
-            var ymax      = centerY + halfChord;
-            var spanIndex = solid.spans[ix + (iz * w)];
-
-            while (spanIndex != 0)
-            {
-                ref readonly var s     = ref solid.Span(spanIndex);
-                var              symin = orig.Y + (s.smin * ch);
-                var              symax = orig.Y + (s.smax * ch);
-
-                if (symax > ymin &&
-                    symin < ymax)
-                    return true;
-
-                spanIndex = s.next;
-            }
-        }
-
-        return false;
     }
 }

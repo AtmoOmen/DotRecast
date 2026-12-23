@@ -8,7 +8,7 @@ public class DtJumpLinkBuilderConfig
     public readonly float cellHeight;
     public readonly float agentClimb;
     public readonly float agentRadius;
-    public readonly float groundTolerance;
+    public readonly float sphereCenterY;
     public readonly float agentHeight;
     public readonly float startDistance;
     public readonly float minScanDistance;
@@ -30,7 +30,6 @@ public class DtJumpLinkBuilderConfig
         float agentRadius,
         float agentHeight,
         float agentClimb,
-        float groundTolerance,
         float startDistance,
         float minHorizontalSpeed,
         float maxHorizontalSpeed,
@@ -38,6 +37,7 @@ public class DtJumpLinkBuilderConfig
         float gravity,
         float minHeight,
         float maxHeight,
+        float sphereCenterY        = -1f,
         float minEdgeLength        = -1f,
         float minScanDistance      = -1f,
         float maxScanDistance      = -1f,
@@ -45,12 +45,14 @@ public class DtJumpLinkBuilderConfig
         float walkableDetourMargin = 0f
     )
     {
-        this.cellSize           = cellSize;
-        this.cellHeight         = cellHeight;
-        this.agentRadius        = agentRadius;
-        this.agentHeight        = agentHeight;
-        this.agentClimb         = agentClimb;
-        this.groundTolerance    = groundTolerance;
+        this.cellSize    = cellSize;
+        this.cellHeight  = cellHeight;
+        this.agentRadius = agentRadius;
+        this.agentHeight = agentHeight;
+        this.agentClimb  = agentClimb;
+        this.sphereCenterY = sphereCenterY >= 0f ?
+                                 sphereCenterY :
+                                 agentHeight - agentRadius;
         this.startDistance      = startDistance;
         this.minHorizontalSpeed = minHorizontalSpeed;
         this.maxHorizontalSpeed = maxHorizontalSpeed;
