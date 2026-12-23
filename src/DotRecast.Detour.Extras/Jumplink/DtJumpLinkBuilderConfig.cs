@@ -11,13 +11,17 @@ public class DtJumpLinkBuilderConfig
     public readonly float groundTolerance;
     public readonly float agentHeight;
     public readonly float startDistance;
+    public readonly float minScanDistance;
     public readonly float endDistance;
+    public readonly float minEdgeLength;
     public readonly float minHorizontalSpeed;
     public readonly float maxHorizontalSpeed;
     public readonly float verticalSpeed;
     public readonly float gravity;
     public readonly float minHeight;
     public readonly float heightRange;
+    public readonly float walkableDetourRatio;
+    public readonly float walkableDetourMargin;
 
     public DtJumpLinkBuilderConfig
     (
@@ -33,7 +37,12 @@ public class DtJumpLinkBuilderConfig
         float verticalSpeed,
         float gravity,
         float minHeight,
-        float maxHeight
+        float maxHeight,
+        float minEdgeLength        = -1f,
+        float minScanDistance      = -1f,
+        float maxScanDistance      = -1f,
+        float walkableDetourRatio  = 0f,
+        float walkableDetourMargin = 0f
     )
     {
         this.cellSize           = cellSize;
@@ -49,7 +58,17 @@ public class DtJumpLinkBuilderConfig
         this.gravity            = gravity;
         this.minHeight          = minHeight;
         heightRange             = maxHeight - minHeight;
-        endDistance             = maxHorizontalSpeed * TimeToFall(verticalSpeed, gravity, -minHeight);
+        this.minEdgeLength = minEdgeLength >= 0f ?
+                                 minEdgeLength :
+                                 2f * agentRadius;
+        this.minScanDistance = minScanDistance >= 0f ?
+                                   minScanDistance :
+                                   2f * agentRadius;
+        endDistance = maxScanDistance >= 0f ?
+                          maxScanDistance :
+                          maxHorizontalSpeed * TimeToFall(verticalSpeed, gravity, -minHeight);
+        this.walkableDetourRatio  = walkableDetourRatio;
+        this.walkableDetourMargin = walkableDetourMargin;
     }
 
     private static float TimeToFall

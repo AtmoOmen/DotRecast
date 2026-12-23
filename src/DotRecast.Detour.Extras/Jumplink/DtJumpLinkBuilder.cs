@@ -51,12 +51,13 @@ public class DtJumpLinkBuilder
                 continue;
             }
 
+            var minLengthSq = acfg.minEdgeLength * acfg.minEdgeLength;
+
             foreach (var edge in tileEdges)
             {
-                var sampler     = DtEdgeSamplerFactory.Get(acfg, type, edge);
-                var start       = sampler.start;
-                var lengthSq    = RcVec.Dist2DSqr(start.p, start.q);
-                var minLengthSq = 4 * acfg.agentRadius * acfg.agentRadius;
+                var sampler  = DtEdgeSamplerFactory.Get(acfg, type, edge);
+                var start    = sampler.start;
+                var lengthSq = RcVec.Dist2DSqr(start.p, start.q);
 
                 if (lengthSq < minLengthSq)
                 {
@@ -81,7 +82,7 @@ public class DtJumpLinkBuilder
                 groundSampler.Sample(acfg, sampler, query);
                 trajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler);
                 var segments = jumpSegmentBuilder.Build(acfg, sampler);
-                BuildJumpLinks(acfg, sampler, segments, links);
+                BuildJumpLinks(acfg, sampler, segments, query, links);
             }
         }
 
@@ -111,11 +112,17 @@ public class DtJumpLinkBuilder
         DtJumpLinkBuilderConfig acfg,
         DtEdgeSampler           es,
         DtJumpSegment[]         jumpSegments,
+        DtNavMeshQuery          query,
         List<DtJumpLink>        links
     )
     {
+        var minLengthSq = acfg.minEdgeLength * acfg.minEdgeLength;
+
         foreach (var js in jumpSegments)
         {
+            if (js.samples <= 0)
+                continue;
+
             var sp  = es.start.gsamples[js.startSample].p;
             var sq  = es.start.gsamples[js.startSample + js.samples - 1].p;
             var end = es.end[js.groundSegment];
@@ -123,31 +130,84 @@ public class DtJumpLinkBuilder
             var eq  = end.gsamples[js.startSample + js.samples - 1].p;
             var d   = Math.Min(RcVec.Dist2DSqr(sp, sq), RcVec.Dist2DSqr(ep, eq));
 
-            if (d >= 4 * acfg.agentRadius * acfg.agentRadius)
+            if (d < minLengthSq)
+                continue;
+
+            if (acfg.walkableDetourRatio > 0f)
             {
-                var link = new DtJumpLink();
-                links.Add(link);
-                link.startSamples = RcArrays.CopyOf(es.start.gsamples, js.startSample, js.samples);
-                link.endSamples   = RcArrays.CopyOf(end.gsamples,      js.startSample, js.samples);
-                link.start        = es.start;
-                link.end          = end;
-                link.trajectory   = es.trajectory;
+                var midIndex = js.startSample + (js.samples / 2);
+                var midStart = es.start.gsamples[midIndex].p;
+                var midEnd   = end.gsamples[midIndex].p;
 
-                for (var j = 0; j < link.nspine; ++j)
-                {
-                    var u = (float)j / (link.nspine - 1);
-                    var p = es.trajectory.Apply(sp, ep, u);
-                    link.spine0[j * 3]       = p.X;
-                    link.spine0[(j * 3) + 1] = p.Y;
-                    link.spine0[(j * 3) + 2] = p.Z;
+                if (IsAlreadyEasilyWalkable(query, acfg, midStart, midEnd))
+                    continue;
+            }
 
-                    p                        = es.trajectory.Apply(sq, eq, u);
-                    link.spine1[j * 3]       = p.X;
-                    link.spine1[(j * 3) + 1] = p.Y;
-                    link.spine1[(j * 3) + 2] = p.Z;
-                }
+            var link = new DtJumpLink();
+            links.Add(link);
+            link.startSamples = RcArrays.CopyOf(es.start.gsamples, js.startSample, js.samples);
+            link.endSamples   = RcArrays.CopyOf(end.gsamples,      js.startSample, js.samples);
+            link.start        = es.start;
+            link.end          = end;
+            link.trajectory   = es.trajectory;
+
+            for (var j = 0; j < link.nspine; ++j)
+            {
+                var u = (float)j / (link.nspine - 1);
+                var p = es.trajectory.Apply(sp, ep, u);
+                link.spine0[j * 3]       = p.X;
+                link.spine0[(j * 3) + 1] = p.Y;
+                link.spine0[(j * 3) + 2] = p.Z;
+
+                p                        = es.trajectory.Apply(sq, eq, u);
+                link.spine1[j * 3]       = p.X;
+                link.spine1[(j * 3) + 1] = p.Y;
+                link.spine1[(j * 3) + 2] = p.Z;
             }
         }
+    }
+
+    private static bool IsAlreadyEasilyWalkable
+    (
+        DtNavMeshQuery          query,
+        DtJumpLinkBuilderConfig acfg,
+        RcVec3f                 start,
+        RcVec3f                 end
+    )
+    {
+        var extents = new RcVec3f(acfg.cellSize * 2f, acfg.agentClimb * 2f, acfg.cellSize * 2f);
+
+        if (query.FindNearestPoly(start, extents, DtQueryNoOpFilter.Shared, out var startRef, out _, out _).Failed() ||
+            startRef == 0                                                                                            ||
+            query.FindNearestPoly(end, extents, DtQueryNoOpFilter.Shared, out var endRef, out _, out _).Failed()     ||
+            endRef == 0)
+            return false;
+
+        if (startRef == endRef)
+            return true;
+
+        Span<long> polyPath = stackalloc long[16];
+        var        status   = query.FindPath(startRef, endRef, start, end, DtQueryNoOpFilter.Shared, polyPath, out var polyCount, polyPath.Length);
+
+        if (status.Failed()              ||
+            status.IsPartial()           ||
+            polyCount               <= 0 ||
+            polyPath[polyCount - 1] != endRef)
+            return false;
+
+        Span<DtStraightPath> straightPath = stackalloc DtStraightPath[16];
+
+        if (query.FindStraightPath(start, end, polyPath, polyCount, straightPath, out var straightCount, straightPath.Length, 0).Failed() ||
+            straightCount < 2)
+            return false;
+
+        var pathDist = 0f;
+
+        for (var i = 1; i < straightCount; ++i)
+            pathDist += RcVec.Dist2D(straightPath[i - 1].pos, straightPath[i].pos);
+
+        var directDist = RcVec.Dist2D(start, end);
+        return pathDist <= (directDist * acfg.walkableDetourRatio) + acfg.walkableDetourMargin;
     }
 
     public List<DtJumpEdge[]> GetEdges() =>

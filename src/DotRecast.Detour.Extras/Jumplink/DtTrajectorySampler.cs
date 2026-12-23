@@ -34,7 +34,7 @@ public class DtTrajectorySampler
         }
     }
 
-    private bool SampleTrajectory
+    private static bool SampleTrajectory
     (
         DtJumpLinkBuilderConfig acfg,
         RcHeightfield           solid,
@@ -51,28 +51,29 @@ public class DtTrajectorySampler
         if (speed < acfg.minHorizontalSpeed || speed > acfg.maxHorizontalSpeed)
             return false;
 
-        var cs       = Math.Min(acfg.cellSize, acfg.cellHeight);
-        var d        = RcVec.Dist2D(pa, pb) + MathF.Abs(pa.Y - pb.Y);
-        var nsamples = Math.Max(2, 2 * (int)MathF.Ceiling(d / cs));
+        var cs            = Math.Min(acfg.cellSize, acfg.cellHeight);
+        var d             = RcVec.Dist2D(pa, pb) + MathF.Abs(pa.Y - pb.Y);
+        var nsamples      = Math.Max(2, 2 * (int)MathF.Ceiling(d / cs));
+        var sphereCenterY = acfg.agentHeight - acfg.agentRadius;
 
         for (var i = 0; i < nsamples; ++i)
         {
             var u = i / (float)(nsamples - 1);
             var p = tra.Apply(pa, pb, u);
-            if (CheckHeightfieldCollision(solid, p.X, p.Y + acfg.groundTolerance, p.Y + acfg.agentHeight, p.Z))
+            if (HasSphereCollision(solid, p.X, p.Y + sphereCenterY, p.Z, acfg.agentRadius))
                 return false;
         }
 
         return true;
     }
 
-    private bool CheckHeightfieldCollision
+    private static bool HasSphereCollision
     (
         RcHeightfield solid,
-        float         x,
-        float         ymin,
-        float         ymax,
-        float         z
+        float         centerX,
+        float         centerY,
+        float         centerZ,
+        float         radius
     )
     {
         var w    = solid.width;
@@ -80,38 +81,44 @@ public class DtTrajectorySampler
         var cs   = solid.cs;
         var ch   = solid.ch;
         var orig = solid.bmin;
-        var ix   = (int)MathF.Floor((x - orig.X) / cs);
-        var iz   = (int)MathF.Floor((z - orig.Z) / cs);
+        var rSq  = radius * radius;
+        var minX = (int)MathF.Floor((centerX          - radius - orig.X) / cs);
+        var maxX = (int)MathF.Floor((centerX + radius - orig.X)          / cs);
+        var minZ = (int)MathF.Floor((centerZ          - radius - orig.Z) / cs);
+        var maxZ = (int)MathF.Floor((centerZ + radius - orig.Z)          / cs);
 
-        if (ix < 0 || iz < 0 || ix > w || iz > h)
-            return false;
-
-        var spanIndex = solid.spans[ix + (iz * w)];
-        if (spanIndex == 0)
-            return false;
-
-        while (spanIndex != 0)
+        for (var iz = minZ; iz <= maxZ; ++iz)
+        for (var ix = minX; ix <= maxX; ++ix)
         {
-            ref var s     = ref solid.Span(spanIndex);
-            var     symin = orig.Y + (s.smin * ch);
-            var     symax = orig.Y + (s.smax * ch);
-            if (OverlapRange(ymin, ymax, symin, symax))
+            var dx     = orig.X + ((ix + 0.5f) * cs) - centerX;
+            var dz     = orig.Z + ((iz + 0.5f) * cs) - centerZ;
+            var distSq = (dx * dx)                   + (dz * dz);
+
+            if (distSq >= rSq)
+                continue;
+
+            if (ix < 0 || iz < 0 || ix >= w || iz >= h)
                 return true;
 
-            spanIndex = s.next;
+            var halfChord = MathF.Sqrt(rSq - distSq);
+            var ymin      = centerY - halfChord;
+            var ymax      = centerY + halfChord;
+            var spanIndex = solid.spans[ix + (iz * w)];
+
+            while (spanIndex != 0)
+            {
+                ref readonly var s     = ref solid.Span(spanIndex);
+                var              symin = orig.Y + (s.smin * ch);
+                var              symax = orig.Y + (s.smax * ch);
+
+                if (symax > ymin &&
+                    symin < ymax)
+                    return true;
+
+                spanIndex = s.next;
+            }
         }
 
         return false;
     }
-
-    private bool OverlapRange
-    (
-        float amin,
-        float amax,
-        float bmin,
-        float bmax
-    ) =>
-        amin > bmax || amax < bmin ?
-            false :
-            true;
 }
