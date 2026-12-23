@@ -17,6 +17,14 @@ public class DtJumpLinkBuilder
         float           AgentClimb
     );
 
+    private readonly record struct AcceptedJumpLink
+    (
+        long    StartRef,
+        long    EndRef,
+        RcVec3f Start,
+        RcVec3f End
+    );
+
     private readonly DtEdgeExtractor                           edgeExtractor = new();
     private readonly DtNavMeshGroundSampler                    groundSampler = new();
     private readonly List<DtJumpEdge[]>                        edges;
@@ -57,6 +65,9 @@ public class DtJumpLinkBuilder
             }
 
             var minLengthSq = acfg.minEdgeLength * acfg.minEdgeLength;
+            var acceptedGrid = acfg.SampleSpacing > 0f ?
+                                   new Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>>() :
+                                   null;
 
             foreach (var edge in tileEdges)
             {
@@ -87,7 +98,11 @@ public class DtJumpLinkBuilder
                 groundSampler.Sample(acfg, sampler, query);
                 DtTrajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler);
                 var segments = DtJumpSegmentBuilder.Build(acfg, sampler);
-                BuildJumpLinks(acfg, sampler, segments, query, links);
+
+                if (acceptedGrid != null)
+                    BuildSparseJumpLinks(acfg, sampler, segments, query, acceptedGrid, links);
+                else
+                    BuildJumpLinks(acfg, sampler, segments, query, links);
             }
         }
 
@@ -202,6 +217,206 @@ public class DtJumpLinkBuilder
         }
     }
 
+    private static void BuildSparseJumpLinks
+    (
+        DtJumpLinkBuilderConfig                                    acfg,
+        DtEdgeSampler                                              es,
+        DtJumpSegment[]                                            jumpSegments,
+        DtNavMeshQuery                                             query,
+        Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>> acceptedGrid,
+        List<DtJumpLink>                                           links
+    )
+    {
+        var minLengthSq         = acfg.minEdgeLength         * acfg.minEdgeLength;
+        var sampleSpacingSq     = acfg.SampleSpacing         * acfg.SampleSpacing;
+        var adjacentMergeDistSq = acfg.AdjacentMergeDistance * acfg.AdjacentMergeDistance;
+        var endMergeDist        = acfg.AdjacentMergeDistance * 1.25f;
+        var endMergeDistSq      = endMergeDist               * endMergeDist;
+        var cellSize            = MathF.Max(acfg.SampleSpacing, acfg.AdjacentMergeDistance);
+        var invCellSize         = 1f / cellSize;
+        var navMesh             = query.GetAttachedNavMesh();
+
+        foreach (var js in jumpSegments)
+        {
+            if (js.samples <= 0)
+                continue;
+
+            var end         = es.end[js.groundSegment];
+            var sp          = es.start.gsamples[js.startSample].p;
+            var sq          = es.start.gsamples[js.startSample + js.samples - 1].p;
+            var ep          = end.gsamples[js.startSample].p;
+            var eq          = end.gsamples[js.startSample + js.samples - 1].p;
+            var startSpanSq = RcVec.Dist2DSqr(sp, sq);
+            var endSpanSq   = RcVec.Dist2DSqr(ep, eq);
+
+            if (Math.Min(startSpanSq, endSpanSq) < minLengthSq)
+                continue;
+
+            var spanLen    = MathF.Sqrt(startSpanSq);
+            var count      = Math.Max(1, (int)MathF.Ceiling(spanLen / acfg.SampleSpacing));
+            var lastOffset = js.samples - 1;
+            var prevIndex  = -1;
+
+            for (var k = 0; k < count; ++k)
+            {
+                var offset = lastOffset == 0 ?
+                                 0 :
+                                 (int)MathF.Round((k + 0.5f) / count * lastOffset);
+                var sampleIndex = js.startSample + offset;
+
+                if (sampleIndex == prevIndex)
+                    continue;
+
+                prevIndex = sampleIndex;
+
+                var startSample = es.start.gsamples[sampleIndex];
+                var endSample   = end.gsamples[sampleIndex];
+
+                if (!TryResolvePolyPair(query, acfg, startSample.p, endSample.p, out var startRef, out var endRef))
+                    continue;
+
+                if (startRef == endRef)
+                    continue;
+
+                var cellX = (int)MathF.Floor(startSample.p.X * invCellSize);
+                var cellZ = (int)MathF.Floor(startSample.p.Z * invCellSize);
+
+                if (IsRedundantLink
+                        (navMesh, acceptedGrid, cellX, cellZ, startRef, endRef, startSample.p, endSample.p, sampleSpacingSq, adjacentMergeDistSq, endMergeDistSq))
+                    continue;
+
+                if (acfg.walkableDetourRatio > 0f &&
+                    IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, startSample.p, endSample.p))
+                    continue;
+
+                var cellKey = (cellX, cellZ);
+
+                if (!acceptedGrid.TryGetValue(cellKey, out var bucket))
+                {
+                    bucket                = [];
+                    acceptedGrid[cellKey] = bucket;
+                }
+
+                bucket.Add(new(startRef, endRef, startSample.p, endSample.p));
+
+                links.Add
+                (
+                    new()
+                    {
+                        startSamples = [startSample],
+                        endSamples   = [endSample],
+                        start        = es.start,
+                        end          = end,
+                        trajectory   = es.trajectory
+                    }
+                );
+            }
+        }
+    }
+
+    private static bool TryResolvePolyPair
+    (
+        DtNavMeshQuery          query,
+        DtJumpLinkBuilderConfig acfg,
+        RcVec3f                 start,
+        RcVec3f                 end,
+        out long                startRef,
+        out long                endRef
+    )
+    {
+        var extents = new RcVec3f(acfg.cellSize * 2f, acfg.agentClimb * 2f, acfg.cellSize * 2f);
+
+        if (query.FindNearestPoly(start, extents, DtQueryNoOpFilter.Shared, out startRef, out _, out _).Failed() ||
+            startRef == 0)
+        {
+            endRef = 0;
+            return false;
+        }
+
+        return !query.FindNearestPoly(end, extents, DtQueryNoOpFilter.Shared, out endRef, out _, out _).Failed() &&
+               endRef != 0;
+    }
+
+    private static bool IsRedundantLink
+    (
+        DtNavMesh                                                  navMesh,
+        Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>> acceptedGrid,
+        int                                                        cellX,
+        int                                                        cellZ,
+        long                                                       startRef,
+        long                                                       endRef,
+        RcVec3f                                                    start,
+        RcVec3f                                                    end,
+        float                                                      sampleSpacingSq,
+        float                                                      adjacentMergeDistSq,
+        float                                                      endMergeDistSq
+    )
+    {
+        for (var dx = -1; dx <= 1; ++dx)
+        for (var dz = -1; dz <= 1; ++dz)
+        {
+            if (!acceptedGrid.TryGetValue((cellX + dx, cellZ + dz), out var bucket))
+                continue;
+
+            foreach (var existing in bucket)
+            {
+                if (existing.StartRef                      == startRef &&
+                    existing.EndRef                        == endRef   &&
+                    RcVec.Dist2DSqr(existing.Start, start) < sampleSpacingSq)
+                    return true;
+
+                if (adjacentMergeDistSq                    > 0f                  &&
+                    MathF.Abs(existing.Start.Y - start.Y)  <= MERGE_MAX_DELTA_Y  &&
+                    MathF.Abs(existing.End.Y   - end.Y)    <= MERGE_MAX_DELTA_Y  &&
+                    RcVec.Dist2DSqr(existing.Start, start) < adjacentMergeDistSq &&
+                    RcVec.Dist2DSqr(existing.End,   end)   < endMergeDistSq      &&
+                    ArePolysWithinTwoHops(navMesh, existing.StartRef, startRef)  &&
+                    ArePolysWithinTwoHops(navMesh, existing.EndRef,   endRef))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ArePolysWithinTwoHops
+    (
+        DtNavMesh navMesh,
+        long      polyRefA,
+        long      polyRefB
+    )
+    {
+        if (polyRefA == polyRefB)
+            return true;
+
+        navMesh.GetTileAndPolyByRefUnsafe(polyRefA, out var tileA, out var polyA);
+        navMesh.GetTileAndPolyByRefUnsafe(polyRefB, out var tileB, out var polyB);
+
+        if (tileA != tileB)
+            return false;
+
+        var targetNeiB = DtDetour.DecodePolyIdPoly(polyRefB) + 1;
+
+        for (var i = 0; i < polyA.vertCount; ++i)
+        {
+            var neiA = polyA.neis[i];
+
+            if (neiA == 0 || (neiA & DtDetour.DT_EXT_LINK) != 0)
+                continue;
+
+            if (neiA == targetNeiB)
+                return true;
+
+            for (var j = 0; j < polyB.vertCount; ++j)
+            {
+                if (polyB.neis[j] == neiA)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsAlreadyEasilyWalkable
     (
         DtNavMeshQuery          query,
@@ -210,17 +425,22 @@ public class DtJumpLinkBuilder
         RcVec3f                 end
     )
     {
-        var extents = new RcVec3f(acfg.cellSize * 2f, acfg.agentClimb * 2f, acfg.cellSize * 2f);
-
-        if (query.FindNearestPoly(start, extents, DtQueryNoOpFilter.Shared, out var startRef, out _, out _).Failed() ||
-            startRef == 0                                                                                            ||
-            query.FindNearestPoly(end, extents, DtQueryNoOpFilter.Shared, out var endRef, out _, out _).Failed()     ||
-            endRef == 0)
+        if (!TryResolvePolyPair(query, acfg, start, end, out var startRef, out var endRef))
             return false;
 
-        if (startRef == endRef)
-            return true;
+        return startRef == endRef || IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, start, end);
+    }
 
+    private static bool IsAlreadyEasilyWalkable
+    (
+        DtNavMeshQuery          query,
+        DtJumpLinkBuilderConfig acfg,
+        long                    startRef,
+        long                    endRef,
+        RcVec3f                 start,
+        RcVec3f                 end
+    )
+    {
         var        directDist     = RcVec.Dist2D(start, end);
         var        maxAllowedDist = (directDist * acfg.walkableDetourRatio) + acfg.walkableDetourMargin;
         var        pathOption     = new DtFindPathOption(DtDefaultQueryHeuristic.Default, 0, 0, (maxAllowedDist * 1.5f) + 4f);
@@ -246,4 +466,10 @@ public class DtJumpLinkBuilder
 
         return pathDist <= maxAllowedDist;
     }
+
+    #region 常量
+
+    private const float MERGE_MAX_DELTA_Y = 1.0f;
+
+    #endregion
 }

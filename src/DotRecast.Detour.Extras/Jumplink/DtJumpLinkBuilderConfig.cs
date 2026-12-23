@@ -22,6 +22,8 @@ public class DtJumpLinkBuilderConfig
     public readonly float heightRange;
     public readonly float walkableDetourRatio;
     public readonly float walkableDetourMargin;
+    public readonly float SampleSpacing;
+    public readonly float AdjacentMergeDistance;
 
     public DtJumpLinkBuilderConfig
     (
@@ -37,12 +39,14 @@ public class DtJumpLinkBuilderConfig
         float gravity,
         float minHeight,
         float maxHeight,
-        float sphereCenterY        = -1f,
-        float minEdgeLength        = -1f,
-        float minScanDistance      = -1f,
-        float maxScanDistance      = -1f,
-        float walkableDetourRatio  = 0f,
-        float walkableDetourMargin = 0f
+        float sphereCenterY         = -1f,
+        float minEdgeLength         = -1f,
+        float minScanDistance       = -1f,
+        float maxScanDistance       = -1f,
+        float walkableDetourRatio   = 0f,
+        float walkableDetourMargin  = 0f,
+        float sampleSpacing         = 0f,
+        float adjacentMergeDistance = 0f
     )
     {
         this.cellSize    = cellSize;
@@ -71,6 +75,8 @@ public class DtJumpLinkBuilderConfig
                           maxHorizontalSpeed * TimeToFall(verticalSpeed, gravity, -minHeight);
         this.walkableDetourRatio  = walkableDetourRatio;
         this.walkableDetourMargin = walkableDetourMargin;
+        SampleSpacing             = sampleSpacing;
+        AdjacentMergeDistance     = adjacentMergeDistance;
     }
 
     private static float TimeToFall
