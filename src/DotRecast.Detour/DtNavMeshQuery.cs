@@ -923,6 +923,7 @@ public class DtNavMeshQuery
 
         var lastBestNode     = startNode;
         var lastBestNodeCost = startNode.total;
+        var maxTotalCost     = option.maxTotalCost;
 
         var outOfNodes = false;
 
@@ -930,6 +931,10 @@ public class DtNavMeshQuery
         {
             // Remove node from open list and put it in closed list.
             var bestNode = m_openList.Pop();
+
+            if (bestNode.total > maxTotalCost)
+                break;
+
             bestNode.flags &= ~DtNodeFlags.DT_NODE_OPEN;
             bestNode.flags |= DtNodeFlags.DT_NODE_CLOSED;
 
@@ -963,7 +968,9 @@ public class DtNavMeshQuery
             for (var i = bestPoly.firstLink; i != DT_NULL_LINK; i = bestTile.links[i].next)
             {
                 var neighbourRef = bestTile.links[i].refs;
-                Log($"current poly={bestPoly.index:X}, neighbor={neighbourRef:X}");
+
+                if (LogHandler != null)
+                    Log($"current poly={bestPoly.index:X}, neighbor={neighbourRef:X}");
 
                 // Skip invalid ids and do not expand back to where we came from.
                 if (neighbourRef == 0 || neighbourRef == parentRef)
@@ -1029,15 +1036,19 @@ public class DtNavMeshQuery
 
                     if (rayStatus.Succeeded())
                     {
-                        Log
-                        (
-                            $"raycast shortcut from {parentRef:X} ({parentNode.pos}) to {neighbourRef:X} t={rayHit.t:f3}; distance {RcVec3f.DistanceSquared(parentNode.pos, bestNode.pos):f3}; neighbor {neighbourNode.pos}"
-                        );
-                        var pathItems = new List<string>(rayHit.pathCount);
-                        for (var rayPathIndex = 0; rayPathIndex < rayHit.pathCount; rayPathIndex++)
-                            pathItems.Add(rayHit.path[rayPathIndex].ToString("X"));
-                        var pathStr = string.Join(", ", pathItems);
-                        Log($"shortcut path: {pathStr}");
+                        if (LogHandler != null)
+                        {
+                            Log
+                            (
+                                $"raycast shortcut from {parentRef:X} ({parentNode.pos}) to {neighbourRef:X} t={rayHit.t:f3}; distance {RcVec3f.DistanceSquared(parentNode.pos, bestNode.pos):f3}; neighbor {neighbourNode.pos}"
+                            );
+                            var pathItems = new List<string>(rayHit.pathCount);
+                            for (var rayPathIndex = 0; rayPathIndex < rayHit.pathCount; rayPathIndex++)
+                                pathItems.Add(rayHit.path[rayPathIndex].ToString("X"));
+                            var pathStr = string.Join(", ", pathItems);
+                            Log($"shortcut path: {pathStr}");
+                        }
+
                         foundShortCut = rayHit.t >= 1.0f;
                         if (foundShortCut)
                             cost = parentNode.cost + rayHit.pathCost;
@@ -1114,6 +1125,9 @@ public class DtNavMeshQuery
 
                 var total = cost + heuristic;
 
+                if (total > maxTotalCost)
+                    continue;
+
                 // The node is already in open list and the new result is worse, skip.
                 if ((neighbourNode.flags & DtNodeFlags.DT_NODE_OPEN) != 0 && total >= neighbourNode.total)
                     continue;
@@ -1126,7 +1140,9 @@ public class DtNavMeshQuery
                 neighbourNode.pidx = foundShortCut ?
                                          bestNode.pidx :
                                          m_nodePool.GetNodeIdx(bestNode);
-                Log($"updating node {neighbourRef:X} with parent ref {m_nodePool.GetNodeAtIdx(neighbourNode.pidx).id:X}");
+
+                if (LogHandler != null)
+                    Log($"updating node {neighbourRef:X} with parent ref {m_nodePool.GetNodeAtIdx(neighbourNode.pidx).id:X}");
                 neighbourNode.id    = neighbourRef;
                 neighbourNode.flags = neighbourNode.flags & ~DtNodeFlags.DT_NODE_CLOSED;
                 if (foundShortCut)
@@ -1163,7 +1179,9 @@ public class DtNavMeshQuery
 
         if (lastBestNode.id != endRef)
         {
-            Log($"pathfind status is partial: {lastBestNode.id:X} != {endRef:X}");
+            if (LogHandler != null)
+                Log($"pathfind status is partial: {lastBestNode.id:X} != {endRef:X}");
+
             status |= DtStatus.DT_PARTIAL_RESULT;
         }
 

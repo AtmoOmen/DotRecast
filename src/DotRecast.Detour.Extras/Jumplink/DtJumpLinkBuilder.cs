@@ -221,8 +221,11 @@ public class DtJumpLinkBuilder
         if (startRef == endRef)
             return true;
 
-        Span<long> polyPath = stackalloc long[64];
-        var        status   = query.FindPath(startRef, endRef, start, end, DtQueryNoOpFilter.Shared, polyPath, out var polyCount, polyPath.Length);
+        var        directDist     = RcVec.Dist2D(start, end);
+        var        maxAllowedDist = (directDist * acfg.walkableDetourRatio) + acfg.walkableDetourMargin;
+        var        pathOption     = new DtFindPathOption(DtDefaultQueryHeuristic.Default, 0, 0, (maxAllowedDist * 1.5f) + 4f);
+        Span<long> polyPath       = stackalloc long[64];
+        var        status         = query.FindPath(startRef, endRef, start, end, DtQueryNoOpFilter.Shared, polyPath, out var polyCount, polyPath.Length, pathOption);
 
         if (status.Failed()              ||
             status.IsPartial()           ||
@@ -241,7 +244,6 @@ public class DtJumpLinkBuilder
         for (var i = 1; i < straightCount; ++i)
             pathDist += RcVec.Dist2D(straightPath[i - 1].pos, straightPath[i].pos);
 
-        var directDist = RcVec.Dist2D(start, end);
-        return pathDist <= (directDist * acfg.walkableDetourRatio) + acfg.walkableDetourMargin;
+        return pathDist <= maxAllowedDist;
     }
 }

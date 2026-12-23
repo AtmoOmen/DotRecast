@@ -10,17 +10,20 @@ public readonly struct DtFindPathOption
     public readonly IDtQueryHeuristic heuristic;
     public readonly int               options;
     public readonly float             raycastLimit;
+    public readonly float             maxTotalCost;
 
     public DtFindPathOption
     (
         IDtQueryHeuristic heuristic,
         int               options,
-        float             raycastLimit
+        float             raycastLimit,
+        float             maxTotalCost = float.PositiveInfinity
     )
     {
         this.heuristic    = heuristic;
         this.options      = options;
         this.raycastLimit = raycastLimit;
+        this.maxTotalCost = maxTotalCost;
     }
 
     public DtFindPathOption

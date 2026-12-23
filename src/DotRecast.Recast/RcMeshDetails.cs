@@ -527,13 +527,14 @@ public static class RcMeshDetails
         var c  = new RcVec3f();
         var r  = -1f;
 
+        var vs = pts.ToVec3(s * 3);
+        var vt = pts.ToVec3(t * 3);
+
         for (var u = 0; u < npts; ++u)
         {
             if (u == s || u == t)
                 continue;
 
-            var vs = pts.ToVec3(s * 3);
-            var vt = pts.ToVec3(t * 3);
             var vu = pts.ToVec3(u * 3);
 
             if (Cross2(vs, vt, vu) > EPS)
@@ -611,12 +612,18 @@ public static class RcMeshDetails
         float[]   pts,
         int       nhull,
         int[]     hull,
-        List<int> tris
+        List<int> tris,
+        List<int> edges = null
     )
     {
         var nfaces   = 0;
         var maxEdges = npts * 10;
-        var edges    = new List<int>(64);
+
+        if (edges == null)
+            edges = new List<int>(64);
+        else
+            edges.Clear();
+
         for (int i = 0, j = nhull - 1; i < nhull; j = i++)
             AddEdge(ctx, edges, maxEdges, hull[j], hull[i], EV_HULL, EV_UNDEF);
 
@@ -634,9 +641,8 @@ public static class RcMeshDetails
         }
 
         // Create tris
-        tris.Clear();
-        for (var i = 0; i < nfaces * 4; ++i)
-            tris.Add(-1);
+        CollectionsMarshal.SetCount(tris, nfaces * 4);
+        CollectionsMarshal.AsSpan(tris).Fill(-1);
 
         for (var i = 0; i < edges.Count / 4; ++i)
         {
@@ -1094,7 +1100,7 @@ public static class RcMeshDetails
 
                 // Create new triangulation.
                 // TODO: Incremental add instead of full rebuild.
-                DelaunayHull(ctx, nverts, verts, nhull, hull, tris);
+                DelaunayHull(ctx, nverts, verts, nhull, hull, tris, edges);
             }
         }
 
