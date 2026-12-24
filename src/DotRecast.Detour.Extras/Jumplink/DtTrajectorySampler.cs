@@ -8,9 +8,10 @@ public class DtTrajectorySampler
 {
     public static void Sample
     (
-        DtJumpLinkBuilderConfig acfg,
-        RcHeightfield           heightfield,
-        DtEdgeSampler           es
+        DtJumpLinkBuilderConfig    acfg,
+        RcHeightfield              heightfield,
+        DtEdgeSampler              es,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         var nsamples = es.start.gsamples.Length;
@@ -29,9 +30,11 @@ public class DtTrajectorySampler
                 if (!esmp.validHeight)
                     continue;
 
-                if (!SampleTrajectory(acfg, heightfield, ssmp.p, esmp.p, es.trajectory))
+                diagnostics.TrajectoryPairCount++;
+                if (!SampleTrajectory(acfg, heightfield, ssmp.p, esmp.p, es.trajectory, diagnostics))
                     continue;
 
+                diagnostics.ValidTrajectoryCount++;
                 ssmp.validTrajectory = true;
                 esmp.validTrajectory = true;
             }
@@ -40,11 +43,12 @@ public class DtTrajectorySampler
 
     private static bool SampleTrajectory
     (
-        DtJumpLinkBuilderConfig acfg,
-        RcHeightfield           solid,
-        RcVec3f                 pa,
-        RcVec3f                 pb,
-        IDtTrajectory           tra
+        DtJumpLinkBuilderConfig    acfg,
+        RcHeightfield              solid,
+        RcVec3f                    pa,
+        RcVec3f                    pb,
+        IDtTrajectory              tra,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         var time = tra.TimeToReach(pa, pb);
@@ -81,8 +85,13 @@ public class DtTrajectorySampler
         for (var i = 2; i < nsamples - 1; i += 4)
         {
             var p = tra.Apply(pa, pb, i * invSteps);
+            diagnostics.TrajectoryCollisionCheckCount++;
+
             if (RcAreas.HasSphereSolidCollision(solid, p.X, p.Y + acfg.sphereCenterY, p.Z, acfg.agentRadius))
+            {
+                diagnostics.CollisionRejectedTrajectoryCount++;
                 return false;
+            }
         }
 
         for (var i = 1; i < nsamples - 1; ++i)
@@ -91,8 +100,13 @@ public class DtTrajectorySampler
                 continue;
 
             var p = tra.Apply(pa, pb, i * invSteps);
+            diagnostics.TrajectoryCollisionCheckCount++;
+
             if (RcAreas.HasSphereSolidCollision(solid, p.X, p.Y + acfg.sphereCenterY, p.Z, acfg.agentRadius))
+            {
+                diagnostics.CollisionRejectedTrajectoryCount++;
                 return false;
+            }
         }
 
         return true;

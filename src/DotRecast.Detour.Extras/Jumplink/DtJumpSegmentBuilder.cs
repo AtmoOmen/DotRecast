@@ -1,17 +1,10 @@
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 
 namespace DotRecast.Detour.Extras.Jumplink;
 
 public class DtJumpSegmentBuilder
 {
-    private readonly record struct GridCoord
-    (
-        int I,
-        int J
-    );
-
     public static DtJumpSegment[] Build
     (
         DtJumpLinkBuilderConfig acfg,
@@ -22,13 +15,13 @@ public class DtJumpSegmentBuilder
         var endCount = es.end.Count;
         var gridSize = n * endCount;
         var grid     = ArrayPool<int>.Shared.Rent(gridSize);
+        var queue    = ArrayPool<int>.Shared.Rent(gridSize);
 
         try
         {
             Array.Fill(grid, -1, 0, gridSize);
 
             var region = 0;
-            var queue  = new Queue<GridCoord>();
 
             for (var j = 0; j < endCount; j++)
             for (var i = 0; i < n; i++)
@@ -44,8 +37,10 @@ public class DtJumpSegmentBuilder
                     grid[cellIndex] = -2;
                 else
                 {
-                    queue.Enqueue(new(i, j));
-                    Fill(es, grid, n, endCount, queue, acfg.agentClimb, region);
+                    grid[cellIndex] = region;
+                    var queueTail = 0;
+                    queue[queueTail++] = cellIndex;
+                    Fill(es, grid, n, endCount, queue, ref queueTail, acfg.agentClimb, region);
                     region++;
                 }
             }
@@ -85,61 +80,73 @@ public class DtJumpSegmentBuilder
         finally
         {
             ArrayPool<int>.Shared.Return(grid);
+            ArrayPool<int>.Shared.Return(queue);
         }
     }
 
     private static void Fill
     (
-        DtEdgeSampler    es,
-        int[]            grid,
-        int              n,
-        int              endCount,
-        Queue<GridCoord> queue,
-        float            agentClimb,
-        int              region
+        DtEdgeSampler es,
+        int[]         grid,
+        int           n,
+        int           endCount,
+        int[]         queue,
+        ref int       queueTail,
+        float         agentClimb,
+        int           region
     )
     {
-        while (queue.TryDequeue(out var coord))
-        {
-            var i         = coord.I;
-            var j         = coord.J;
-            var cellIndex = (j * n) + i;
+        var queueHead = 0;
 
-            if (grid[cellIndex] != -1)
-                continue;
+        while (queueHead < queueTail)
+        {
+            var cellIndex = queue[queueHead++];
+            var i         = cellIndex % n;
+            var j         = cellIndex / n;
 
             var p = es.end[j].gsamples[i];
-            grid[cellIndex] = region;
             var h = p.p.Y;
 
             if (i < n - 1)
-                AddNeighbour(es, queue, agentClimb, h, i + 1, j);
+                AddNeighbour(es, grid, queue, ref queueTail, n, agentClimb, h, i + 1, j, region);
 
             if (i > 0)
-                AddNeighbour(es, queue, agentClimb, h, i - 1, j);
+                AddNeighbour(es, grid, queue, ref queueTail, n, agentClimb, h, i - 1, j, region);
 
             if (j < endCount - 1)
-                AddNeighbour(es, queue, agentClimb, h, i, j + 1);
+                AddNeighbour(es, grid, queue, ref queueTail, n, agentClimb, h, i, j + 1, region);
 
             if (j > 0)
-                AddNeighbour(es, queue, agentClimb, h, i, j - 1);
+                AddNeighbour(es, grid, queue, ref queueTail, n, agentClimb, h, i, j - 1, region);
         }
     }
 
     private static void AddNeighbour
     (
-        DtEdgeSampler    es,
-        Queue<GridCoord> queue,
-        float            agentClimb,
-        float            h,
-        int              i,
-        int              j
+        DtEdgeSampler es,
+        int[]         grid,
+        int[]         queue,
+        ref int       queueTail,
+        int           n,
+        float         agentClimb,
+        float         h,
+        int           i,
+        int           j,
+        int           region
     )
     {
+        var cellIndex = (j * n) + i;
+
+        if (grid[cellIndex] != -1)
+            return;
+
         var q = es.end[j].gsamples[i];
 
         if (q.validTrajectory &&
             MathF.Abs(q.p.Y - h) < agentClimb)
-            queue.Enqueue(new(i, j));
+        {
+            grid[cellIndex]    = region;
+            queue[queueTail++] = cellIndex;
+        }
     }
 }

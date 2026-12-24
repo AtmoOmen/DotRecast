@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
@@ -31,13 +32,21 @@ public class DtJumpLinkBuilder
     private readonly IList<RcBuilderResult>                    results;
     private readonly Dictionary<QueryCacheKey, DtNavMeshQuery> groundQueries = [];
 
+    private readonly double edgeExtractionMs;
+
+    private bool edgeExtractionReported;
+
+    public DtJumpLinkBuildDiagnostics LatestDiagnostics { get; private set; } = new();
+
     public DtJumpLinkBuilder
     (
         IList<RcBuilderResult> results
     )
     {
-        this.results = results;
-        edges        = [.. results.Select(r => edgeExtractor.ExtractEdges(r.Mesh))];
+        var stageStart = Stopwatch.GetTimestamp();
+        this.results     = results;
+        edges            = [.. results.Select(r => edgeExtractor.ExtractEdges(r.Mesh))];
+        edgeExtractionMs = Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
     }
 
     public List<DtJumpLink> Build
@@ -46,18 +55,29 @@ public class DtJumpLinkBuilder
         DtJumpLinkType          type
     )
     {
+        var diagnostics = new DtJumpLinkBuildDiagnostics
+        {
+            EdgeExtractionMs = edgeExtractionReported ?
+                                   0d :
+                                   edgeExtractionMs
+        };
+        LatestDiagnostics      = diagnostics;
+        edgeExtractionReported = true;
         var links = new List<DtJumpLink>();
 
         for (var tile = 0; tile < results.Count; tile++)
         {
             var tileEdges = edges[tile];
+            diagnostics.EdgeCount += tileEdges.Length;
 
             if (tileEdges.Length == 0)
             {
                 continue;
             }
 
-            var query = GetGroundQuery(acfg, results[tile]);
+            var stageStart = Stopwatch.GetTimestamp();
+            var query      = GetGroundQuery(acfg, results[tile], diagnostics);
+            diagnostics.GroundQueryMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
 
             if (query == null)
             {
@@ -75,7 +95,10 @@ public class DtJumpLinkBuilder
                 if (filterMicroIslands &&
                     edge.IsIsolated    &&
                     edge.PolyArea < DROP_DOWN_MIN_ISOLATED_POLY_AREA)
+                {
+                    diagnostics.IsolatedEdgeCount++;
                     continue;
+                }
 
                 var sampler  = DtEdgeSamplerFactory.Get(acfg, type, edge);
                 var start    = sampler.start;
@@ -97,18 +120,34 @@ public class DtJumpLinkBuilder
 
                     if (RcVec.Dist2DSqr(min, max) < minLengthSq)
                     {
+                        diagnostics.ShortEdgeCount++;
                         continue;
                     }
                 }
 
+                stageStart = Stopwatch.GetTimestamp();
                 groundSampler.Sample(acfg, sampler, query);
-                DtTrajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler);
-                var segments = DtJumpSegmentBuilder.Build(acfg, sampler);
+                diagnostics.GroundSampleMs    += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+                diagnostics.GroundSampleCount += sampler.start.gsamples.Length;
+                foreach (var segment in sampler.end)
+                    diagnostics.GroundSampleCount += segment.gsamples.Length;
 
+                stageStart = Stopwatch.GetTimestamp();
+                DtTrajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler, diagnostics);
+                diagnostics.TrajectorySampleMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+
+                stageStart = Stopwatch.GetTimestamp();
+                var segments = DtJumpSegmentBuilder.Build(acfg, sampler);
+                diagnostics.SegmentBuildMs       += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+                diagnostics.SegmentGridCellCount += (long)sampler.start.gsamples.Length * sampler.end.Count;
+                diagnostics.ReachableRegionCount += segments.Length;
+
+                stageStart = Stopwatch.GetTimestamp();
                 if (acceptedGrid != null)
-                    BuildSparseJumpLinks(acfg, type, sampler, segments, query, acceptedGrid, links);
+                    BuildSparseJumpLinks(acfg, type, sampler, segments, query, acceptedGrid, links, diagnostics);
                 else
-                    BuildJumpLinks(acfg, sampler, segments, query, links);
+                    BuildJumpLinks(acfg, sampler, segments, query, links, diagnostics);
+                diagnostics.CandidateFilterMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
             }
         }
 
@@ -117,8 +156,9 @@ public class DtJumpLinkBuilder
 
     private DtNavMeshQuery GetGroundQuery
     (
-        DtJumpLinkBuilderConfig acfg,
-        RcBuilderResult         result
+        DtJumpLinkBuilderConfig    acfg,
+        RcBuilderResult            result,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         var key = new QueryCacheKey(result, acfg.agentRadius, acfg.agentHeight, acfg.agentClimb);
@@ -127,6 +167,7 @@ public class DtJumpLinkBuilder
         {
             navMeshQuery       = DtNavMeshGroundSampler.CreateQuery(key.Result, key.AgentRadius, key.AgentHeight, key.AgentClimb);
             groundQueries[key] = navMeshQuery;
+            diagnostics.GroundQueryBuildCount++;
         }
 
         return navMeshQuery;
@@ -134,11 +175,12 @@ public class DtJumpLinkBuilder
 
     private static void BuildJumpLinks
     (
-        DtJumpLinkBuilderConfig acfg,
-        DtEdgeSampler           es,
-        DtJumpSegment[]         jumpSegments,
-        DtNavMeshQuery          query,
-        List<DtJumpLink>        links
+        DtJumpLinkBuilderConfig    acfg,
+        DtEdgeSampler              es,
+        DtJumpSegment[]            jumpSegments,
+        DtNavMeshQuery             query,
+        List<DtJumpLink>           links,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         var minLengthSq = acfg.minEdgeLength * acfg.minEdgeLength;
@@ -152,7 +194,8 @@ public class DtJumpLinkBuilder
 
             if (acfg.walkableDetourRatio <= 0f)
             {
-                TryEmitJumpLink(es, end, js.startSample, js.samples, minLengthSq, links);
+                diagnostics.CandidateSampleCount += js.samples;
+                TryEmitJumpLink(es, end, js.startSample, js.samples, minLengthSq, links, diagnostics);
                 continue;
             }
 
@@ -162,7 +205,10 @@ public class DtJumpLinkBuilder
             for (var sampleIndex = js.startSample; sampleIndex <= segEnd; ++sampleIndex)
             {
                 var keep = sampleIndex < segEnd &&
-                           !IsAlreadyEasilyWalkable(query, acfg, es.start.gsamples[sampleIndex].p, end.gsamples[sampleIndex].p);
+                           !IsAlreadyEasilyWalkable(query, acfg, es.start.gsamples[sampleIndex].p, end.gsamples[sampleIndex].p, diagnostics);
+
+                if (sampleIndex < segEnd)
+                    diagnostics.CandidateSampleCount++;
 
                 if (keep)
                 {
@@ -171,7 +217,7 @@ public class DtJumpLinkBuilder
                 }
                 else if (runStart >= 0)
                 {
-                    TryEmitJumpLink(es, end, runStart, sampleIndex - runStart, minLengthSq, links);
+                    TryEmitJumpLink(es, end, runStart, sampleIndex - runStart, minLengthSq, links, diagnostics);
                     runStart = -1;
                 }
             }
@@ -180,12 +226,13 @@ public class DtJumpLinkBuilder
 
     private static void TryEmitJumpLink
     (
-        DtEdgeSampler    es,
-        DtGroundSegment  end,
-        int              startSample,
-        int              sampleCount,
-        float            minLengthSq,
-        List<DtJumpLink> links
+        DtEdgeSampler              es,
+        DtGroundSegment            end,
+        int                        startSample,
+        int                        sampleCount,
+        float                      minLengthSq,
+        List<DtJumpLink>           links,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         if (sampleCount <= 0)
@@ -202,6 +249,7 @@ public class DtJumpLinkBuilder
 
         var link = new DtJumpLink();
         links.Add(link);
+        diagnostics.GeneratedLinkCount++;
         link.startSamples = RcArrays.CopyOf(es.start.gsamples, startSample, sampleCount);
         link.endSamples   = RcArrays.CopyOf(end.gsamples,      startSample, sampleCount);
         link.start        = es.start;
@@ -231,7 +279,8 @@ public class DtJumpLinkBuilder
         DtJumpSegment[]                                            jumpSegments,
         DtNavMeshQuery                                             query,
         Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>> acceptedGrid,
-        List<DtJumpLink>                                           links
+        List<DtJumpLink>                                           links,
+        DtJumpLinkBuildDiagnostics                                 diagnostics
     )
     {
         var minLengthSq         = acfg.minEdgeLength         * acfg.minEdgeLength;
@@ -276,12 +325,18 @@ public class DtJumpLinkBuilder
                     continue;
 
                 prevIndex = sampleIndex;
+                diagnostics.CandidateSampleCount++;
 
                 var startSample = es.start.gsamples[sampleIndex];
                 var endSample   = end.gsamples[sampleIndex];
 
+                diagnostics.PolyResolutionCount++;
+
                 if (!TryResolvePolyPair(query, acfg, startSample.p, endSample.p, out var startRef, out var endRef))
+                {
+                    diagnostics.PolyResolutionFailureCount++;
                     continue;
+                }
 
                 if (startRef == endRef)
                     continue;
@@ -296,10 +351,13 @@ public class DtJumpLinkBuilder
 
                 if (IsRedundantLink
                         (navMesh, acceptedGrid, cellX, cellZ, startRef, endRef, startSample.p, endSample.p, sampleSpacingSq, adjacentMergeDistSq, endMergeDistSq))
+                {
+                    diagnostics.RedundantCandidateCount++;
                     continue;
+                }
 
                 if (acfg.walkableDetourRatio > 0f &&
-                    IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, startSample.p, endSample.p))
+                    IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, startSample.p, endSample.p, diagnostics))
                     continue;
 
                 var cellKey = (cellX, cellZ);
@@ -323,6 +381,7 @@ public class DtJumpLinkBuilder
                         trajectory   = es.trajectory
                     }
                 );
+                diagnostics.GeneratedLinkCount++;
             }
         }
     }
@@ -463,52 +522,70 @@ public class DtJumpLinkBuilder
 
     private static bool IsAlreadyEasilyWalkable
     (
-        DtNavMeshQuery          query,
-        DtJumpLinkBuilderConfig acfg,
-        RcVec3f                 start,
-        RcVec3f                 end
+        DtNavMeshQuery             query,
+        DtJumpLinkBuilderConfig    acfg,
+        RcVec3f                    start,
+        RcVec3f                    end,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
-        if (!TryResolvePolyPair(query, acfg, start, end, out var startRef, out var endRef))
-            return false;
+        diagnostics.PolyResolutionCount++;
 
-        return startRef == endRef || IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, start, end);
+        if (!TryResolvePolyPair(query, acfg, start, end, out var startRef, out var endRef))
+        {
+            diagnostics.PolyResolutionFailureCount++;
+            return false;
+        }
+
+        return startRef == endRef || IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, start, end, diagnostics);
     }
 
     private static bool IsAlreadyEasilyWalkable
     (
-        DtNavMeshQuery          query,
-        DtJumpLinkBuilderConfig acfg,
-        long                    startRef,
-        long                    endRef,
-        RcVec3f                 start,
-        RcVec3f                 end
+        DtNavMeshQuery             query,
+        DtJumpLinkBuilderConfig    acfg,
+        long                       startRef,
+        long                       endRef,
+        RcVec3f                    start,
+        RcVec3f                    end,
+        DtJumpLinkBuildDiagnostics diagnostics
     )
     {
         var        directDist     = RcVec.Dist2D(start, end);
         var        maxAllowedDist = (directDist * acfg.walkableDetourRatio) + acfg.walkableDetourMargin;
         var        pathOption     = new DtFindPathOption(DtDefaultQueryHeuristic.Default, 0, 0, (maxAllowedDist * 1.5f) + 4f);
         Span<long> polyPath       = stackalloc long[64];
-        var        status         = query.FindPath(startRef, endRef, start, end, DtQueryNoOpFilter.Shared, polyPath, out var polyCount, polyPath.Length, pathOption);
+        diagnostics.PathQueryCount++;
+        var status = query.FindPath(startRef, endRef, start, end, DtQueryNoOpFilter.Shared, polyPath, out var polyCount, polyPath.Length, pathOption);
 
         if (status.Failed()              ||
             status.IsPartial()           ||
             polyCount               <= 0 ||
             polyPath[polyCount - 1] != endRef)
+        {
+            diagnostics.PathQueryWalkableCount++;
             return false;
+        }
 
         Span<DtStraightPath> straightPath = stackalloc DtStraightPath[64];
 
         if (query.FindStraightPath(start, end, polyPath, polyCount, straightPath, out var straightCount, straightPath.Length, 0).Failed() ||
             straightCount < 2)
+        {
+            diagnostics.PathQueryWalkableCount++;
             return false;
+        }
 
         var pathDist = 0f;
 
         for (var i = 1; i < straightCount; ++i)
             pathDist += RcVec.Dist2D(straightPath[i - 1].pos, straightPath[i].pos);
 
-        return pathDist <= maxAllowedDist;
+        var isWalkable = pathDist <= maxAllowedDist;
+        if (isWalkable)
+            diagnostics.PathQueryWalkableCount++;
+
+        return isWalkable;
     }
 
     #region 常量
