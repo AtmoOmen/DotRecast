@@ -19,7 +19,10 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using DotRecast.Core;
 using DotRecast.Core.Collections;
 using DotRecast.Core.Numerics;
@@ -528,6 +531,434 @@ public class DtNavMesh
         return DtStatus.DT_SUCCESS;
     }
 
+    private readonly record struct TileBorderEdge
+    (
+        int     PolyIndex,
+        int     EdgeIndex,
+        int     Va,
+        int     Vb,
+        float   SlabCoord,
+        RcVec2f Min,
+        RcVec2f Max
+    );
+
+    private sealed class TileBorderIndex
+    (
+        List<TileBorderEdge>[] edgesByDir
+    )
+    {
+        public List<TileBorderEdge>[] EdgesByDir { get; } = edgesByDir;
+    }
+
+    private readonly record struct PendingExtOffMeshLink
+    (
+        DtMeshTile TargetTile,
+        DtMeshTile DestTile,
+        int        ConIndex,
+        long       DestPolyRef,
+        RcVec3f    NearestPt,
+        byte       OppositeSide,
+        byte       DestSide,
+        bool       IsBidir
+    );
+
+    public void AddTilesBatch
+    (
+        IReadOnlyList<DtMeshData> tiles,
+        int                       flags,
+        int                       maxDegreeOfParallelism,
+        CancellationToken         cancel = default
+    )
+    {
+        if (tiles.Count == 0)
+            return;
+
+        var addedTiles = new List<DtMeshTile>(tiles.Count);
+
+        foreach (var data in tiles)
+        {
+            var header = data.header;
+
+            if (GetTileAt(header.x, header.y, header.layer) != null)
+                continue;
+
+            var tile = m_nextFree;
+
+            if (tile == null)
+                break;
+
+            m_nextFree = tile.next;
+            tile.next  = null;
+
+            var h = ComputeTileHash(header.x, header.y, m_tileLutMask);
+            tile.next      = m_posLookup[h];
+            m_posLookup[h] = tile;
+
+            tile.data  = data;
+            tile.links = new DtLink[data.header.maxLinkCount];
+
+            if (tile.data.bvTree is { Length: 0 })
+                tile.data.bvTree = null;
+
+            tile.linksFreeList                            = 0;
+            tile.links[data.header.maxLinkCount - 1].next = DT_NULL_LINK;
+
+            for (var linkIdx = 0; linkIdx < data.header.maxLinkCount - 1; ++linkIdx)
+                tile.links[linkIdx].next = linkIdx + 1;
+
+            tile.flags = flags;
+            addedTiles.Add(tile);
+        }
+
+        if (addedTiles.Count == 0)
+            return;
+
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1, maxDegreeOfParallelism),
+            CancellationToken      = cancel
+        };
+
+        var tileCount     = addedTiles.Count;
+        var borderIndices = new Dictionary<DtMeshTile, TileBorderIndex>(tileCount);
+        var borderArray   = new TileBorderIndex[tileCount];
+
+        // 阶段2：完全并行的瓦片内链接与边界边预索引
+        Parallel.For
+        (
+            0,
+            tileCount,
+            parallelOptions,
+            (int idx) =>
+            {
+                var tile = addedTiles[idx];
+                ConnectIntLinks(tile);
+                BaseOffMeshLinks(tile);
+                ConnectExtOffMeshLinks(tile, tile, -1);
+                borderArray[idx] = BuildTileBorderIndex(tile);
+            }
+        );
+
+        for (var i = 0; i < tileCount; ++i)
+            borderIndices[addedTiles[i]] = borderArray[i];
+
+        // 阶段3：完全并行的跨瓦片边界链接（每个瓦片只写入自身 links）
+        Parallel.For
+        (
+            0,
+            tileCount,
+            parallelOptions,
+            () => new List<DtConnectPoly>(16),
+            (idx, _, connectPolys) =>
+            {
+                var       tile     = addedTiles[idx];
+                var       header   = tile.data.header;
+                var       myIdx    = borderArray[idx];
+                const int MAX_NEIS = 32;
+                var       neis     = new DtMeshTile[MAX_NEIS];
+
+                var nneis = GetTilesAt(header.x, header.y, neis, MAX_NEIS);
+
+                for (var j = 0; j < nneis; ++j)
+                {
+                    if (neis[j] == tile)
+                        continue;
+
+                    ConnectExtLinksIndexed(tile, myIdx, neis[j], borderIndices.GetValueOrDefault(neis[j]), -1, connectPolys);
+                }
+
+                for (var side = 0; side < 8; ++side)
+                {
+                    if (myIdx.EdgesByDir[side].Count == 0)
+                        continue;
+
+                    nneis = GetNeighbourTilesAt(header.x, header.y, side, neis, MAX_NEIS);
+
+                    for (var j = 0; j < nneis; ++j)
+                        ConnectExtLinksIndexed(tile, myIdx, neis[j], borderIndices.GetValueOrDefault(neis[j]), side, connectPolys);
+                }
+
+                return connectPolys;
+            },
+            static _ => { }
+        );
+
+        // 阶段4：并行解析跨瓦片 off-mesh 落点，再轻量串行写回链接
+        var pendingOffMesh = new ConcurrentBag<PendingExtOffMeshLink>();
+
+        Parallel.For
+        (
+            0,
+            tileCount,
+            parallelOptions,
+            (int idx) =>
+            {
+                var target = addedTiles[idx];
+
+                if (target.data.header.offMeshConCount <= 0)
+                    return;
+
+                var       header   = target.data.header;
+                const int MAX_NEIS = 32;
+                var       neis     = new DtMeshTile[MAX_NEIS];
+
+                for (var i = 0; i < header.offMeshConCount; ++i)
+                {
+                    var targetCon = target.data.offMeshCons[i];
+
+                    ref var targetPoly = ref target.data.polys[targetCon.poly];
+
+                    if (targetPoly.firstLink == DT_NULL_LINK)
+                        continue;
+
+                    var (nneis, destSide) = targetCon.side switch
+                    {
+                        0xff => (GetTilesAt(header.x, header.y, neis, MAX_NEIS), (byte)0xff),
+                        < 8  => (GetNeighbourTilesAt(header.x, header.y, targetCon.side, neis, MAX_NEIS), (byte)DtUtils.OppositeTile(targetCon.side)),
+                        _    => (0, (byte)0xff)
+                    };
+
+                    if (nneis == 0)
+                        continue;
+
+                    var ext = new RcVec3f
+                    {
+                        X = targetCon.rad,
+                        Y = header.walkableClimb,
+                        Z = targetCon.rad
+                    };
+                    var p = targetCon.pos[1];
+
+                    for (var j = 0; j < nneis; ++j)
+                    {
+                        var destTile = neis[j];
+
+                        if (destTile == target)
+                            continue;
+
+                        var refs = FindNearestPolyInTile(destTile, p, ext, out var nearestPt);
+
+                        if (refs == 0)
+                            continue;
+
+                        if (RcMath.Sqr(nearestPt.X - p.X) + RcMath.Sqr(nearestPt.Z - p.Z) > RcMath.Sqr(targetCon.rad))
+                            continue;
+
+                        pendingOffMesh.Add
+                        (
+                            new
+                            (
+                                target,
+                                destTile,
+                                i,
+                                refs,
+                                nearestPt,
+                                (byte)targetCon.side,
+                                destSide,
+                                (targetCon.flags & DT_OFFMESH_CON_BIDIR) != 0
+                            )
+                        );
+                    }
+                }
+            }
+        );
+
+        foreach (var (target, destTile, conIndex, destPolyRef, nearestPt, oppositeSide, destSide, isBidir) in pendingOffMesh)
+        {
+            var     targetCon  = target.data.offMeshCons[conIndex];
+            ref var targetPoly = ref target.data.polys[targetCon.poly];
+
+            target.data.verts[targetPoly.verts[1] * 3]       = nearestPt.X;
+            target.data.verts[(targetPoly.verts[1] * 3) + 1] = nearestPt.Y;
+            target.data.verts[(targetPoly.verts[1] * 3) + 2] = nearestPt.Z;
+
+            var idx = AllocLink(target);
+
+            if (idx != DT_NULL_LINK)
+            {
+                ref var link = ref target.links[idx];
+                link.refs            = destPolyRef;
+                link.edge            = 1;
+                link.side            = oppositeSide;
+                link.bmin            = link.bmax = 0;
+                link.next            = targetPoly.firstLink;
+                targetPoly.firstLink = idx;
+            }
+
+            if (isBidir)
+            {
+                var tidx = AllocLink(destTile);
+
+                if (tidx != DT_NULL_LINK)
+                {
+                    var     landPolyIdx = DecodePolyIdPoly(destPolyRef);
+                    ref var landPoly    = ref destTile.data.polys[landPolyIdx];
+                    ref var landLink    = ref destTile.links[tidx];
+                    landLink.refs      = GetPolyRefBase(target) | (uint)targetCon.poly;
+                    landLink.edge      = 0xff;
+                    landLink.side      = destSide;
+                    landLink.bmin      = landLink.bmax = 0;
+                    landLink.next      = landPoly.firstLink;
+                    landPoly.firstLink = tidx;
+                }
+            }
+        }
+    }
+
+    private static TileBorderIndex BuildTileBorderIndex
+    (
+        DtMeshTile tile
+    )
+    {
+        var edgesByDir = new List<TileBorderEdge>[8];
+
+        for (var dir = 0; dir < 8; ++dir)
+            edgesByDir[dir] = [];
+
+        var verts     = tile.data.verts;
+        var polyCount = tile.data.header.polyCount;
+
+        for (var i = 0; i < polyCount; ++i)
+        {
+            ref readonly var poly = ref tile.data.polys[i];
+            var              nv   = poly.vertCount;
+
+            for (var j = 0; j < nv; ++j)
+            {
+                if ((poly.neis[j] & DT_EXT_LINK) == 0)
+                    continue;
+
+                var dir = poly.neis[j] & 0xff;
+
+                if ((uint)dir >= 8)
+                    continue;
+
+                var va  = poly.verts[j]            * 3;
+                var vb  = poly.verts[(j + 1) % nv] * 3;
+                var min = RcVec2f.Zero;
+                var max = RcVec2f.Zero;
+                CalcSlabEndPoints(verts, va, vb, ref min, ref max, dir);
+                var coord = GetSlabCoord(verts, va, dir);
+                edgesByDir[dir].Add(new(i, j, va, vb, coord, min, max));
+            }
+        }
+
+        return new(edgesByDir);
+    }
+
+    private void ConnectExtLinksIndexed
+    (
+        DtMeshTile          tile,
+        TileBorderIndex     tileBorders,
+        DtMeshTile          target,
+        TileBorderIndex     targetBorders,
+        int                 side,
+        List<DtConnectPoly> connectPolys
+    )
+    {
+        if (targetBorders == null)
+        {
+            ConnectExtLinks(tile, target, side);
+            return;
+        }
+
+        var startDir = side == -1 ?
+                           0 :
+                           side;
+        var endDir = side == -1 ?
+                         7 :
+                         side;
+        var targetBase  = GetPolyRefBase(target);
+        var targetClimb = target.data.header.walkableClimb;
+
+        for (var dir = startDir; dir <= endDir; ++dir)
+        {
+            var myEdges = tileBorders.EdgesByDir[dir];
+
+            if (myEdges.Count == 0)
+                continue;
+
+            var oppDir   = DtUtils.OppositeTile(dir);
+            var oppEdges = targetBorders.EdgesByDir[oppDir];
+
+            if (oppEdges.Count == 0)
+                continue;
+
+            foreach (var edge in myEdges)
+            {
+                connectPolys.Clear();
+                var lastMatchedPoly = -1;
+
+                foreach (var opp in oppEdges)
+                {
+                    if (opp.PolyIndex == lastMatchedPoly)
+                        continue;
+
+                    if (MathF.Abs(edge.SlabCoord - opp.SlabCoord) > 0.01f)
+                        continue;
+
+                    if (!OverlapSlabs(edge.Min, edge.Max, opp.Min, opp.Max, 0.01f, targetClimb))
+                        continue;
+
+                    var refs = targetBase | (uint)opp.PolyIndex;
+                    var tmin = Math.Max(edge.Min.X, opp.Min.X);
+                    var tmax = Math.Min(edge.Max.X, opp.Max.X);
+                    connectPolys.Add(new(refs, tmin, tmax));
+                    lastMatchedPoly = opp.PolyIndex;
+                }
+
+                if (connectPolys.Count == 0)
+                    continue;
+
+                ref var poly = ref tile.data.polys[edge.PolyIndex];
+
+                foreach (var connectPoly in connectPolys)
+                {
+                    var idx = AllocLink(tile);
+
+                    if (idx == DT_NULL_LINK)
+                        continue;
+
+                    ref var link = ref tile.links[idx];
+                    link.refs      = connectPoly.refs;
+                    link.edge      = (byte)edge.EdgeIndex;
+                    link.side      = (byte)dir;
+                    link.next      = poly.firstLink;
+                    poly.firstLink = idx;
+
+                    switch (dir)
+                    {
+                        case 0 or 4:
+                        {
+                            var tmin = (connectPoly.tmin - tile.data.verts[edge.Va + 2]) / (tile.data.verts[edge.Vb + 2] - tile.data.verts[edge.Va + 2]);
+                            var tmax = (connectPoly.tmax - tile.data.verts[edge.Va + 2]) / (tile.data.verts[edge.Vb + 2] - tile.data.verts[edge.Va + 2]);
+
+                            if (tmin > tmax)
+                                (tmin, tmax) = (tmax, tmin);
+
+                            link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
+                            link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
+                            break;
+                        }
+
+                        case 2 or 6:
+                        {
+                            var tmin = (connectPoly.tmin - tile.data.verts[edge.Va]) / (tile.data.verts[edge.Vb] - tile.data.verts[edge.Va]);
+                            var tmax = (connectPoly.tmax - tile.data.verts[edge.Va]) / (tile.data.verts[edge.Vb] - tile.data.verts[edge.Va]);
+
+                            if (tmin > tmax)
+                                (tmin, tmax) = (tmax, tmin);
+
+                            link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
+                            link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Removes the specified tile from the navigation mesh.
     /// @param[in] ref The reference of the tile to remove.
     /// @param[out] data Data associated with deleted tile.
@@ -669,7 +1100,7 @@ public class DtNavMesh
         {
             ref var poly = ref tile.data.polys[i];
             var     j    = poly.firstLink;
-            var pj   = DT_NULL_LINK;
+            var     pj   = DT_NULL_LINK;
 
             while (j != DT_NULL_LINK)
             {
@@ -1052,7 +1483,7 @@ public class DtNavMesh
 
     /**
      * Returns closest point on polygon.
-     * 
+     *
      * @param ref
      * @param pos
      * @return

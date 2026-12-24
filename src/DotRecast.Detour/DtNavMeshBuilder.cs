@@ -19,6 +19,8 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 
@@ -46,7 +48,7 @@ public static class DtNavMeshBuilder
 
         for (var i = imin + 1; i < imax; ++i)
         {
-            var it = items[i];
+            ref readonly var it = ref items[i];
             if (it.bmin.X < bmin.X)
                 bmin.X = it.bmin.X;
             if (it.bmin.Y < bmin.Y)
@@ -124,23 +126,8 @@ public static class DtNavMeshBuilder
                 node.bmax.Z - node.bmin.Z
             );
 
-            if (axis == 0)
-            {
-                // Sort along x-axis
-                Array.Sort(items, imin, inum, DtBVItemXComparer.Shared);
-            }
-            else if (axis == 1)
-            {
-                // Sort along y-axis
-                Array.Sort(items, imin, inum, DtBVItemYComparer.Shared);
-            }
-            else
-            {
-                // Sort along z-axis
-                Array.Sort(items, imin, inum, DtBVItemZComparer.Shared);
-            }
-
-            var isplit = imin + (inum / 2);
+            var isplit = imin                 + (inum / 2);
+            PartitionByAxis(items, imin, imax - 1, isplit, axis);
 
             // Left
             curNode = Subdivide(items, nitems, imin,   isplit, curNode, nodes);
@@ -155,6 +142,60 @@ public static class DtNavMeshBuilder
         return curNode;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetAxisKey
+    (
+        in DtBVItem item,
+        int         axis
+    ) =>
+        axis switch
+        {
+            0 => item.bmin.X,
+            1 => item.bmin.Y,
+            _ => item.bmin.Z
+        };
+
+    private static void PartitionByAxis
+    (
+        DtBVItem[] items,
+        int        left,
+        int        right,
+        int        target,
+        int        axis
+    )
+    {
+        while (left < right)
+        {
+            var mid   = left + ((right - left) >> 1);
+            var pivot = GetAxisKey(in items[mid], axis);
+            var i     = left;
+            var j     = right;
+
+            while (i <= j)
+            {
+                while (GetAxisKey(in items[i], axis) < pivot)
+                    i++;
+
+                while (GetAxisKey(in items[j], axis) > pivot)
+                    j--;
+
+                if (i <= j)
+                {
+                    (items[i], items[j]) = (items[j], items[i]);
+                    i++;
+                    j--;
+                }
+            }
+
+            if (target <= j)
+                right = j;
+            else if (target >= i)
+                left = i;
+            else
+                break;
+        }
+    }
+
     private static int CreateBVTree
     (
         DtNavMeshCreateParams option,
@@ -163,75 +204,82 @@ public static class DtNavMeshBuilder
     {
         // Build tree
         var quantFactor = 1 / option.cs;
-        var items       = new DtBVItem[option.polyCount];
+        var items       = ArrayPool<DtBVItem>.Shared.Rent(option.polyCount);
 
-        for (var i = 0; i < option.polyCount; i++)
+        try
         {
-            var it = new DtBVItem();
-            items[i] = it;
-            it.i     = i;
-
-            // Calc polygon bounds. Use detail meshes if available.
-            if (option.detailMeshes != null)
+            for (var i = 0; i < option.polyCount; i++)
             {
-                var vb   = option.detailMeshes[(i * 4) + 0];
-                var ndv  = option.detailMeshes[(i * 4) + 1];
-                var dv   = vb * 3;
-                var bmin = option.detailVerts.ToVec3(dv);
-                var bmax = option.detailVerts.ToVec3(dv);
+                ref var it = ref items[i];
+                it   = default;
+                it.i = i;
 
-                for (var j = 1; j < ndv; j++)
+                // Calc polygon bounds. Use detail meshes if available.
+                if (option.detailMeshes != null)
                 {
-                    bmin = RcVec3f.Min(bmin, option.detailVerts.ToVec3(dv + (j * 3)));
-                    bmax = RcVec3f.Max(bmax, option.detailVerts.ToVec3(dv + (j * 3)));
+                    var vb   = option.detailMeshes[(i * 4) + 0];
+                    var ndv  = option.detailMeshes[(i * 4) + 1];
+                    var dv   = vb * 3;
+                    var bmin = option.detailVerts.ToVec3(dv);
+                    var bmax = option.detailVerts.ToVec3(dv);
+
+                    for (var j = 1; j < ndv; j++)
+                    {
+                        bmin = RcVec3f.Min(bmin, option.detailVerts.ToVec3(dv + (j * 3)));
+                        bmax = RcVec3f.Max(bmax, option.detailVerts.ToVec3(dv + (j * 3)));
+                    }
+
+                    // BV-tree uses cs for all dimensions
+                    it.bmin.X = Math.Clamp((int)((bmin.X - option.bmin.X) * quantFactor), 0, int.MaxValue);
+                    it.bmin.Y = Math.Clamp((int)((bmin.Y - option.bmin.Y) * quantFactor), 0, int.MaxValue);
+                    it.bmin.Z = Math.Clamp((int)((bmin.Z - option.bmin.Z) * quantFactor), 0, int.MaxValue);
+
+                    it.bmax.X = Math.Clamp((int)((bmax.X - option.bmin.X) * quantFactor), 0, int.MaxValue);
+                    it.bmax.Y = Math.Clamp((int)((bmax.Y - option.bmin.Y) * quantFactor), 0, int.MaxValue);
+                    it.bmax.Z = Math.Clamp((int)((bmax.Z - option.bmin.Z) * quantFactor), 0, int.MaxValue);
                 }
-
-                // BV-tree uses cs for all dimensions
-                it.bmin.X = Math.Clamp((int)((bmin.X - option.bmin.X) * quantFactor), 0, int.MaxValue);
-                it.bmin.Y = Math.Clamp((int)((bmin.Y - option.bmin.Y) * quantFactor), 0, int.MaxValue);
-                it.bmin.Z = Math.Clamp((int)((bmin.Z - option.bmin.Z) * quantFactor), 0, int.MaxValue);
-
-                it.bmax.X = Math.Clamp((int)((bmax.X - option.bmin.X) * quantFactor), 0, int.MaxValue);
-                it.bmax.Y = Math.Clamp((int)((bmax.Y - option.bmin.Y) * quantFactor), 0, int.MaxValue);
-                it.bmax.Z = Math.Clamp((int)((bmax.Z - option.bmin.Z) * quantFactor), 0, int.MaxValue);
-            }
-            else
-            {
-                var p                 = i * option.nvp * 2;
-                it.bmin.X = it.bmax.X = option.verts[(option.polys[p] * 3) + 0];
-                it.bmin.Y = it.bmax.Y = option.verts[(option.polys[p] * 3) + 1];
-                it.bmin.Z = it.bmax.Z = option.verts[(option.polys[p] * 3) + 2];
-
-                for (var j = 1; j < option.nvp; ++j)
+                else
                 {
-                    if (option.polys[p + j] == MESH_NULL_IDX)
-                        break;
-                    var x = option.verts[(option.polys[p + j] * 3) + 0];
-                    var y = option.verts[(option.polys[p + j] * 3) + 1];
-                    var z = option.verts[(option.polys[p + j] * 3) + 2];
+                    var p                 = i * option.nvp * 2;
+                    it.bmin.X = it.bmax.X = option.verts[(option.polys[p] * 3) + 0];
+                    it.bmin.Y = it.bmax.Y = option.verts[(option.polys[p] * 3) + 1];
+                    it.bmin.Z = it.bmax.Z = option.verts[(option.polys[p] * 3) + 2];
 
-                    if (x < it.bmin.X)
-                        it.bmin.X = x;
-                    if (y < it.bmin.Y)
-                        it.bmin.Y = y;
-                    if (z < it.bmin.Z)
-                        it.bmin.Z = z;
+                    for (var j = 1; j < option.nvp; ++j)
+                    {
+                        if (option.polys[p + j] == MESH_NULL_IDX)
+                            break;
+                        var x = option.verts[(option.polys[p + j] * 3) + 0];
+                        var y = option.verts[(option.polys[p + j] * 3) + 1];
+                        var z = option.verts[(option.polys[p + j] * 3) + 2];
 
-                    if (x > it.bmax.X)
-                        it.bmax.X = x;
-                    if (y > it.bmax.Y)
-                        it.bmax.Y = y;
-                    if (z > it.bmax.Z)
-                        it.bmax.Z = z;
+                        if (x < it.bmin.X)
+                            it.bmin.X = x;
+                        if (y < it.bmin.Y)
+                            it.bmin.Y = y;
+                        if (z < it.bmin.Z)
+                            it.bmin.Z = z;
+
+                        if (x > it.bmax.X)
+                            it.bmax.X = x;
+                        if (y > it.bmax.Y)
+                            it.bmax.Y = y;
+                        if (z > it.bmax.Z)
+                            it.bmax.Z = z;
+                    }
+
+                    // Remap y
+                    it.bmin.Y = (int)MathF.Floor(it.bmin.Y   * option.ch * quantFactor);
+                    it.bmax.Y = (int)MathF.Ceiling(it.bmax.Y * option.ch * quantFactor);
                 }
-
-                // Remap y
-                it.bmin.Y = (int)MathF.Floor(it.bmin.Y   * option.ch * quantFactor);
-                it.bmax.Y = (int)MathF.Ceiling(it.bmax.Y * option.ch * quantFactor);
             }
+
+            return Subdivide(items, option.polyCount, 0, option.polyCount, 0, nodes);
         }
-
-        return Subdivide(items, option.polyCount, 0, option.polyCount, 0, nodes);
+        finally
+        {
+            ArrayPool<DtBVItem>.Shared.Return(items);
+        }
     }
 
     public static int BuildBoundingVolumeTree
@@ -254,59 +302,64 @@ public static class DtNavMeshBuilder
         }
 
         var quantFactor = header.bvQuantFactor;
-        var items       = new DtBVItem[polyCount];
+        var items       = ArrayPool<DtBVItem>.Shared.Rent(polyCount);
         var hasDetails  = detailMeshes.Length >= polyCount;
 
-        for (var i = 0; i < polyCount; ++i)
+        try
         {
-            var it = new DtBVItem
+            for (var i = 0; i < polyCount; ++i)
             {
-                i = i
-            };
-            items[i] = it;
+                ref var it = ref items[i];
+                it   = default;
+                it.i = i;
 
-            ref readonly var poly = ref polys[i];
-            var              nv   = poly.vertCount;
+                ref readonly var poly = ref polys[i];
+                var              nv   = poly.vertCount;
 
-            if (nv <= 0)
-                continue;
+                if (nv <= 0)
+                    continue;
 
-            var v0   = poly.verts[0] * 3;
-            var bmin = new RcVec3f(verts[v0], verts[v0 + 1], verts[v0 + 2]);
-            var bmax = bmin;
+                var v0   = poly.verts[0] * 3;
+                var bmin = new RcVec3f(verts[v0], verts[v0 + 1], verts[v0 + 2]);
+                var bmax = bmin;
 
-            for (var j = 1; j < nv; ++j)
-            {
-                var vi = poly.verts[j] * 3;
-                var v  = new RcVec3f(verts[vi], verts[vi + 1], verts[vi + 2]);
-                bmin = RcVec3f.Min(bmin, v);
-                bmax = RcVec3f.Max(bmax, v);
-            }
-
-            if (hasDetails)
-            {
-                ref readonly var dm = ref detailMeshes[i];
-
-                for (var j = 0; j < dm.vertCount; ++j)
+                for (var j = 1; j < nv; ++j)
                 {
-                    var dvi = (dm.vertBase + j) * 3;
-                    var v   = new RcVec3f(detailVerts[dvi], detailVerts[dvi + 1], detailVerts[dvi + 2]);
+                    var vi = poly.verts[j] * 3;
+                    var v  = new RcVec3f(verts[vi], verts[vi + 1], verts[vi + 2]);
                     bmin = RcVec3f.Min(bmin, v);
                     bmax = RcVec3f.Max(bmax, v);
                 }
+
+                if (hasDetails)
+                {
+                    ref readonly var dm = ref detailMeshes[i];
+
+                    for (var j = 0; j < dm.vertCount; ++j)
+                    {
+                        var dvi = (dm.vertBase + j) * 3;
+                        var v   = new RcVec3f(detailVerts[dvi], detailVerts[dvi + 1], detailVerts[dvi + 2]);
+                        bmin = RcVec3f.Min(bmin, v);
+                        bmax = RcVec3f.Max(bmax, v);
+                    }
+                }
+
+                it.bmin.X = Math.Clamp((int)((bmin.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
+                it.bmin.Y = Math.Clamp((int)((bmin.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
+                it.bmin.Z = Math.Clamp((int)((bmin.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
+
+                it.bmax.X = Math.Clamp((int)((bmax.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
+                it.bmax.Y = Math.Clamp((int)((bmax.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
+                it.bmax.Z = Math.Clamp((int)((bmax.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
             }
 
-            it.bmin.X = Math.Clamp((int)((bmin.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
-            it.bmin.Y = Math.Clamp((int)((bmin.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
-            it.bmin.Z = Math.Clamp((int)((bmin.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
-
-            it.bmax.X = Math.Clamp((int)((bmax.X - header.bmin.X) * quantFactor), 0, int.MaxValue);
-            it.bmax.Y = Math.Clamp((int)((bmax.Y - header.bmin.Y) * quantFactor), 0, int.MaxValue);
-            it.bmax.Z = Math.Clamp((int)((bmax.Z - header.bmin.Z) * quantFactor), 0, int.MaxValue);
+            nodes = GC.AllocateUninitializedArray<DtBVNode>(2 * polyCount);
+            return Subdivide(items, polyCount, 0, polyCount, 0, nodes);
         }
-
-        nodes = new DtBVNode[2 * polyCount];
-        return Subdivide(items, polyCount, 0, polyCount, 0, nodes);
+        finally
+        {
+            ArrayPool<DtBVItem>.Shared.Return(items);
+        }
     }
 
     private const int XP = 1 << 0;

@@ -46,9 +46,9 @@ public class DtBVTreeBuilder
 
         for (var i = 0; i < data.header.polyCount; i++)
         {
-            var it = new DtBVItem();
-            items[i] = it;
-            it.i     = i;
+            ref var it = ref items[i];
+            it   = default;
+            it.i = i;
             var bmin = data.verts.ToVec3(data.polys[i].verts[0] * 3);
             var bmax = data.verts.ToVec3(data.polys[i].verts[0] * 3);
 
