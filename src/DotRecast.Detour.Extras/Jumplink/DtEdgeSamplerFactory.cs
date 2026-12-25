@@ -34,9 +34,9 @@ public class DtEdgeSamplerFactory
         Vadd(ref es.start.q, edge.sq, offset);
 
         var minDist  = acfg.minScanDistance;
-        var dx       = MathF.Max(acfg.cellSize, acfg.endDistance - minDist);
-        var cs       = acfg.cellSize;
-        var nsamples = Math.Max(2, (int)MathF.Ceiling(dx / cs));
+        var step     = acfg.RadialScanStep;
+        var dx       = MathF.Max(step, acfg.endDistance - minDist);
+        var nsamples = Math.Max(2, (int)MathF.Ceiling(dx / step));
 
         es.end.EnsureCapacity(nsamples);
 

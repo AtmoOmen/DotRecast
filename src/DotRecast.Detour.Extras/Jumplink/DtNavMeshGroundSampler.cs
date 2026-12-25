@@ -38,10 +38,11 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
             return;
         }
 
-        var cs        = acfg.cellSize;
-        var dist      = MathF.Sqrt(RcVec.Dist2DSqr(es.start.p, es.start.q));
-        var ngsamples = Math.Max(2, (int)MathF.Ceiling(dist / cs));
-        var navMesh   = navMeshQuery.GetAttachedNavMesh();
+        var cs         = acfg.cellSize;
+        var sampleStep = acfg.EdgeSampleStep;
+        var dist       = MathF.Sqrt(RcVec.Dist2DSqr(es.start.p, es.start.q));
+        var ngsamples  = Math.Max(2, (int)MathF.Ceiling(dist / sampleStep));
+        var navMesh    = navMeshQuery.GetAttachedNavMesh();
 
         if (!SampleSegmentBatched(navMeshQuery, navMesh, cs, es.start, ngsamples))
         {
@@ -51,8 +52,61 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
             return;
         }
 
-        foreach (var end in es.end)
-            SampleSegmentBatched(navMeshQuery, navMesh, cs, end, ngsamples);
+        SampleEndSegmentsBatched(navMeshQuery, navMesh, cs, es.end, ngsamples);
+    }
+
+    private void SampleEndSegmentsBatched
+    (
+        DtNavMeshQuery        navMeshQuery,
+        DtNavMesh             navMesh,
+        float                 cellSize,
+        List<DtGroundSegment> endSegments,
+        int                   nsamples
+    )
+    {
+        switch (endSegments.Count)
+        {
+            case 0:
+                return;
+            case 1:
+                SampleSegmentBatched(navMeshQuery, navMesh, cellSize, endSegments[0], nsamples);
+                return;
+        }
+
+        var first = endSegments[0];
+        var last  = endSegments[^1];
+        var minX  = MathF.Min(MathF.Min(first.p.X, first.q.X), MathF.Min(last.p.X, last.q.X));
+        var maxX  = MathF.Max(MathF.Max(first.p.X, first.q.X), MathF.Max(last.p.X, last.q.X));
+        var minY  = MathF.Min(MathF.Min(first.p.Y, first.q.Y), MathF.Min(last.p.Y, last.q.Y));
+        var maxY  = MathF.Max(MathF.Max(first.p.Y, first.q.Y), MathF.Max(last.p.Y, last.q.Y)) + first.height;
+        var minZ  = MathF.Min(MathF.Min(first.p.Z, first.q.Z), MathF.Min(last.p.Z, last.q.Z));
+        var maxZ  = MathF.Max(MathF.Max(first.p.Z, first.q.Z), MathF.Max(last.p.Z, last.q.Z));
+
+        var center = new RcVec3f((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
+        var halfExtents = new RcVec3f
+        (
+            ((maxX - minX) * 0.5f) + cellSize,
+            (maxY - minY) * 0.5f,
+            ((maxZ - minZ) * 0.5f) + cellSize
+        );
+
+        collector.Clear();
+        navMeshQuery.QueryPolygons(center, halfExtents, DtQueryNoOpFilter.Shared, collector);
+
+        var candidates = collector.Candidates;
+
+        if (candidates.Count == 0)
+        {
+            foreach (var end in endSegments)
+                InitEmptySegment(end, nsamples);
+
+            return;
+        }
+
+        var invSteps = 1f / (nsamples - 1);
+
+        foreach (var seg in endSegments)
+            SampleSegmentWithCandidates(navMesh, seg, candidates, nsamples, invSteps);
     }
 
     private bool SampleSegmentBatched
@@ -64,8 +118,6 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
         int             nsamples
     )
     {
-        seg.gsamples = new DtGroundSample[nsamples];
-
         var minX   = MathF.Min(seg.p.X, seg.q.X);
         var maxX   = MathF.Max(seg.p.X, seg.q.X);
         var minY   = MathF.Min(seg.p.Y, seg.q.Y);
@@ -88,6 +140,8 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
 
         if (candidates.Count == 0)
         {
+            seg.gsamples = new DtGroundSample[nsamples];
+
             for (var i = 0; i < nsamples; ++i)
             {
                 var pt = RcVec3f.Lerp(seg.p, seg.q, i * invSteps);
@@ -99,6 +153,20 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
 
             return false;
         }
+
+        return SampleSegmentWithCandidates(navMesh, seg, candidates, nsamples, invSteps);
+    }
+
+    private static bool SampleSegmentWithCandidates
+    (
+        DtNavMesh                  navMesh,
+        DtGroundSegment            seg,
+        List<SegmentPolyCandidate> candidates,
+        int                        nsamples,
+        float                      invSteps
+    )
+    {
+        seg.gsamples = new DtGroundSample[nsamples];
 
         var anyValid = false;
 

@@ -107,7 +107,7 @@ public class DtJumpLinkBuilder
                 if (lengthSq < minLengthSq)
                 {
                     // 插值舍入可能改变临界长度，用实际采样点的包围盒判断上界。
-                    var count = Math.Max(2, (int)MathF.Ceiling(MathF.Sqrt(lengthSq) / acfg.cellSize));
+                    var count = Math.Max(2, (int)MathF.Ceiling(MathF.Sqrt(lengthSq) / acfg.EdgeSampleStep));
                     var min   = RcVec3f.Min(start.p, start.q);
                     var max   = RcVec3f.Max(start.p, start.q);
 
@@ -133,7 +133,10 @@ public class DtJumpLinkBuilder
                     diagnostics.GroundSampleCount += segment.gsamples.Length;
 
                 stageStart = Stopwatch.GetTimestamp();
-                DtTrajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler, diagnostics);
+                if (acceptedGrid != null)
+                    DtTrajectorySampler.SampleKinematicsOnly(acfg, sampler, diagnostics);
+                else
+                    DtTrajectorySampler.Sample(acfg, results[tile].SolidHeightfiled, sampler, diagnostics);
                 diagnostics.TrajectorySampleMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
 
                 stageStart = Stopwatch.GetTimestamp();
@@ -143,11 +146,29 @@ public class DtJumpLinkBuilder
                 diagnostics.ReachableRegionCount += segments.Length;
 
                 stageStart = Stopwatch.GetTimestamp();
+
                 if (acceptedGrid != null)
-                    BuildSparseJumpLinks(acfg, type, sampler, segments, query, acceptedGrid, links, diagnostics);
+                {
+                    var deferredTrajectoryMs = BuildSparseJumpLinks
+                    (
+                        acfg,
+                        type,
+                        results[tile].SolidHeightfiled,
+                        sampler,
+                        segments,
+                        query,
+                        acceptedGrid,
+                        links,
+                        diagnostics
+                    );
+                    diagnostics.TrajectorySampleMs += deferredTrajectoryMs;
+                    diagnostics.CandidateFilterMs  += Math.Max(0d, Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds - deferredTrajectoryMs);
+                }
                 else
+                {
                     BuildJumpLinks(acfg, sampler, segments, query, links, diagnostics);
-                diagnostics.CandidateFilterMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+                    diagnostics.CandidateFilterMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
+                }
             }
         }
 
@@ -271,10 +292,11 @@ public class DtJumpLinkBuilder
         }
     }
 
-    private static void BuildSparseJumpLinks
+    private static double BuildSparseJumpLinks
     (
         DtJumpLinkBuilderConfig                                    acfg,
         DtJumpLinkType                                             type,
+        RcHeightfield                                              solid,
         DtEdgeSampler                                              es,
         DtJumpSegment[]                                            jumpSegments,
         DtNavMeshQuery                                             query,
@@ -283,15 +305,16 @@ public class DtJumpLinkBuilder
         DtJumpLinkBuildDiagnostics                                 diagnostics
     )
     {
-        var minLengthSq         = acfg.minEdgeLength         * acfg.minEdgeLength;
-        var sampleSpacingSq     = acfg.SampleSpacing         * acfg.SampleSpacing;
-        var adjacentMergeDistSq = acfg.AdjacentMergeDistance * acfg.AdjacentMergeDistance;
-        var endMergeDist        = acfg.AdjacentMergeDistance * 1.25f;
-        var endMergeDistSq      = endMergeDist               * endMergeDist;
-        var cellSize            = MathF.Max(acfg.SampleSpacing, acfg.AdjacentMergeDistance);
-        var invCellSize         = 1f / cellSize;
-        var navMesh             = query.GetAttachedNavMesh();
-        var filterMicroIslands  = type.Bit == DtJumpLinkType.EDGE_CLIMB_DOWN_BIT;
+        var minLengthSq          = acfg.minEdgeLength         * acfg.minEdgeLength;
+        var sampleSpacingSq      = acfg.SampleSpacing         * acfg.SampleSpacing;
+        var adjacentMergeDistSq  = acfg.AdjacentMergeDistance * acfg.AdjacentMergeDistance;
+        var endMergeDist         = acfg.AdjacentMergeDistance * 1.25f;
+        var endMergeDistSq       = endMergeDist               * endMergeDist;
+        var cellSize             = MathF.Max(acfg.SampleSpacing, acfg.AdjacentMergeDistance);
+        var invCellSize          = 1f / cellSize;
+        var navMesh              = query.GetAttachedNavMesh();
+        var filterMicroIslands   = type.Bit == DtJumpLinkType.EDGE_CLIMB_DOWN_BIT;
+        var deferredTrajectoryMs = 0d;
 
         foreach (var js in jumpSegments)
         {
@@ -325,64 +348,258 @@ public class DtJumpLinkBuilder
                     continue;
 
                 prevIndex = sampleIndex;
-                diagnostics.CandidateSampleCount++;
 
-                var startSample = es.start.gsamples[sampleIndex];
-                var endSample   = end.gsamples[sampleIndex];
-
-                diagnostics.PolyResolutionCount++;
-
-                if (!TryResolvePolyPair(query, acfg, startSample.p, endSample.p, out var startRef, out var endRef))
-                {
-                    diagnostics.PolyResolutionFailureCount++;
-                    continue;
-                }
-
-                if (startRef == endRef)
-                    continue;
-
-                if (filterMicroIslands &&
-                    (IsIsolatedMicroPoly(navMesh, startRef, DROP_DOWN_MIN_ISOLATED_POLY_AREA) ||
-                     IsIsolatedMicroPoly(navMesh, endRef,   DROP_DOWN_MIN_ISOLATED_POLY_AREA)))
-                    continue;
-
-                var cellX = (int)MathF.Floor(startSample.p.X * invCellSize);
-                var cellZ = (int)MathF.Floor(startSample.p.Z * invCellSize);
-
-                if (IsRedundantLink
-                        (navMesh, acceptedGrid, cellX, cellZ, startRef, endRef, startSample.p, endSample.p, sampleSpacingSq, adjacentMergeDistSq, endMergeDistSq))
-                {
-                    diagnostics.RedundantCandidateCount++;
-                    continue;
-                }
-
-                if (acfg.walkableDetourRatio > 0f &&
-                    IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, startSample.p, endSample.p, diagnostics))
-                    continue;
-
-                var cellKey = (cellX, cellZ);
-
-                if (!acceptedGrid.TryGetValue(cellKey, out var bucket))
-                {
-                    bucket                = [];
-                    acceptedGrid[cellKey] = bucket;
-                }
-
-                bucket.Add(new(startRef, endRef, startSample.p, endSample.p));
-
-                links.Add
+                var outcome = TryAcceptSparseCandidate
                 (
-                    new()
-                    {
-                        startSamples = [startSample],
-                        endSamples   = [endSample],
-                        start        = es.start,
-                        end          = end,
-                        trajectory   = es.trajectory
-                    }
+                    acfg,
+                    solid,
+                    es,
+                    js.groundSegment,
+                    sampleIndex,
+                    query,
+                    navMesh,
+                    filterMicroIslands,
+                    acceptedGrid,
+                    invCellSize,
+                    sampleSpacingSq,
+                    adjacentMergeDistSq,
+                    endMergeDistSq,
+                    links,
+                    diagnostics,
+                    ref deferredTrajectoryMs
                 );
-                diagnostics.GeneratedLinkCount++;
+
+                if (outcome != SparseCandidateOutcome.CollisionRejected)
+                    continue;
+
+                TryAcceptFallbackCandidate
+                (
+                    acfg,
+                    solid,
+                    es,
+                    js,
+                    sampleIndex,
+                    query,
+                    navMesh,
+                    filterMicroIslands,
+                    acceptedGrid,
+                    invCellSize,
+                    sampleSpacingSq,
+                    adjacentMergeDistSq,
+                    endMergeDistSq,
+                    links,
+                    diagnostics,
+                    ref deferredTrajectoryMs
+                );
             }
+        }
+
+        return deferredTrajectoryMs;
+    }
+
+    private enum SparseCandidateOutcome
+    {
+        Filtered,
+        CollisionRejected,
+        Accepted
+    }
+
+    private static SparseCandidateOutcome TryAcceptSparseCandidate
+    (
+        DtJumpLinkBuilderConfig                                    acfg,
+        RcHeightfield                                              solid,
+        DtEdgeSampler                                              es,
+        int                                                        groundSegmentIndex,
+        int                                                        sampleIndex,
+        DtNavMeshQuery                                             query,
+        DtNavMesh                                                  navMesh,
+        bool                                                       filterMicroIslands,
+        Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>> acceptedGrid,
+        float                                                      invCellSize,
+        float                                                      sampleSpacingSq,
+        float                                                      adjacentMergeDistSq,
+        float                                                      endMergeDistSq,
+        List<DtJumpLink>                                           links,
+        DtJumpLinkBuildDiagnostics                                 diagnostics,
+        ref double                                                 deferredTrajectoryMs
+    )
+    {
+        var end         = es.end[groundSegmentIndex];
+        var startSample = es.start.gsamples[sampleIndex];
+        var endSample   = end.gsamples[sampleIndex];
+
+        diagnostics.CandidateSampleCount++;
+        diagnostics.PolyResolutionCount++;
+
+        if (!TryResolvePolyPair(query, acfg, startSample.p, endSample.p, out var startRef, out var endRef))
+        {
+            diagnostics.PolyResolutionFailureCount++;
+            return SparseCandidateOutcome.Filtered;
+        }
+
+        if (startRef == endRef)
+            return SparseCandidateOutcome.Filtered;
+
+        if (filterMicroIslands &&
+            (IsIsolatedMicroPoly(navMesh, startRef, DROP_DOWN_MIN_ISOLATED_POLY_AREA) ||
+             IsIsolatedMicroPoly(navMesh, endRef,   DROP_DOWN_MIN_ISOLATED_POLY_AREA)))
+            return SparseCandidateOutcome.Filtered;
+
+        var cellX = (int)MathF.Floor(startSample.p.X * invCellSize);
+        var cellZ = (int)MathF.Floor(startSample.p.Z * invCellSize);
+
+        if (IsRedundantLink
+                (navMesh, acceptedGrid, cellX, cellZ, startRef, endRef, startSample.p, endSample.p, sampleSpacingSq, adjacentMergeDistSq, endMergeDistSq))
+        {
+            diagnostics.RedundantCandidateCount++;
+            return SparseCandidateOutcome.Filtered;
+        }
+
+        var trajStart = Stopwatch.GetTimestamp();
+        var clear     = DtTrajectorySampler.HasClearTrajectory(acfg, solid, startSample.p, endSample.p, es.trajectory, diagnostics);
+        deferredTrajectoryMs += Stopwatch.GetElapsedTime(trajStart).TotalMilliseconds;
+
+        if (!clear)
+            return SparseCandidateOutcome.CollisionRejected;
+
+        diagnostics.ValidTrajectoryCount++;
+
+        if (acfg.walkableDetourRatio > 0f &&
+            IsAlreadyEasilyWalkable(query, acfg, startRef, endRef, startSample.p, endSample.p, diagnostics))
+            return SparseCandidateOutcome.Filtered;
+
+        var cellKey = (cellX, cellZ);
+
+        if (!acceptedGrid.TryGetValue(cellKey, out var bucket))
+        {
+            bucket                = [];
+            acceptedGrid[cellKey] = bucket;
+        }
+
+        bucket.Add(new(startRef, endRef, startSample.p, endSample.p));
+
+        links.Add
+        (
+            new()
+            {
+                startSamples = [startSample],
+                endSamples   = [endSample],
+                start        = es.start,
+                end          = end,
+                trajectory   = es.trajectory
+            }
+        );
+        diagnostics.GeneratedLinkCount++;
+        return SparseCandidateOutcome.Accepted;
+    }
+
+    private static void TryAcceptFallbackCandidate
+    (
+        DtJumpLinkBuilderConfig                                    acfg,
+        RcHeightfield                                              solid,
+        DtEdgeSampler                                              es,
+        DtJumpSegment                                              js,
+        int                                                        centerSampleIndex,
+        DtNavMeshQuery                                             query,
+        DtNavMesh                                                  navMesh,
+        bool                                                       filterMicroIslands,
+        Dictionary<(int CellX, int CellZ), List<AcceptedJumpLink>> acceptedGrid,
+        float                                                      invCellSize,
+        float                                                      sampleSpacingSq,
+        float                                                      adjacentMergeDistSq,
+        float                                                      endMergeDistSq,
+        List<DtJumpLink>                                           links,
+        DtJumpLinkBuildDiagnostics                                 diagnostics,
+        ref double                                                 deferredTrajectoryMs
+    )
+    {
+        var minSample = js.startSample;
+        var maxSample = js.startSample + js.samples - 1;
+
+        for (var step = 1; step <= FALLBACK_EDGE_STEPS; ++step)
+        {
+            var left = centerSampleIndex - step;
+
+            if (left >= minSample                                       &&
+                es.end[js.groundSegment].gsamples[left].validTrajectory &&
+                TryAcceptSparseCandidate
+                (
+                    acfg,
+                    solid,
+                    es,
+                    js.groundSegment,
+                    left,
+                    query,
+                    navMesh,
+                    filterMicroIslands,
+                    acceptedGrid,
+                    invCellSize,
+                    sampleSpacingSq,
+                    adjacentMergeDistSq,
+                    endMergeDistSq,
+                    links,
+                    diagnostics,
+                    ref deferredTrajectoryMs
+                ) ==
+                SparseCandidateOutcome.Accepted)
+                return;
+
+            var right = centerSampleIndex + step;
+
+            if (right <= maxSample                                       &&
+                es.end[js.groundSegment].gsamples[right].validTrajectory &&
+                TryAcceptSparseCandidate
+                (
+                    acfg,
+                    solid,
+                    es,
+                    js.groundSegment,
+                    right,
+                    query,
+                    navMesh,
+                    filterMicroIslands,
+                    acceptedGrid,
+                    invCellSize,
+                    sampleSpacingSq,
+                    adjacentMergeDistSq,
+                    endMergeDistSq,
+                    links,
+                    diagnostics,
+                    ref deferredTrajectoryMs
+                ) ==
+                SparseCandidateOutcome.Accepted)
+                return;
+        }
+
+        for (var deltaSeg = -1; deltaSeg <= 1; deltaSeg += 2)
+        {
+            var altSeg = js.groundSegment + deltaSeg;
+
+            if ((uint)altSeg >= (uint)es.end.Count)
+                continue;
+
+            if (es.end[altSeg].gsamples[centerSampleIndex].validTrajectory &&
+                TryAcceptSparseCandidate
+                (
+                    acfg,
+                    solid,
+                    es,
+                    altSeg,
+                    centerSampleIndex,
+                    query,
+                    navMesh,
+                    filterMicroIslands,
+                    acceptedGrid,
+                    invCellSize,
+                    sampleSpacingSq,
+                    adjacentMergeDistSq,
+                    endMergeDistSq,
+                    links,
+                    diagnostics,
+                    ref deferredTrajectoryMs
+                ) ==
+                SparseCandidateOutcome.Accepted)
+                return;
         }
     }
 
@@ -593,6 +810,8 @@ public class DtJumpLinkBuilder
     private const float MERGE_MAX_DELTA_Y = 1.0f;
 
     private const float DROP_DOWN_MIN_ISOLATED_POLY_AREA = 1.5f;
+
+    private const int FALLBACK_EDGE_STEPS = 2;
 
     #endregion
 }

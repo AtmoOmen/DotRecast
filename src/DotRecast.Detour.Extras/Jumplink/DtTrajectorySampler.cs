@@ -31,7 +31,8 @@ public class DtTrajectorySampler
                     continue;
 
                 diagnostics.TrajectoryPairCount++;
-                if (!SampleTrajectory(acfg, heightfield, ssmp.p, esmp.p, es.trajectory, diagnostics))
+                if (!IsKinematicallyValid(acfg, ssmp.p, esmp.p, es.trajectory) ||
+                    !HasClearTrajectory(acfg, heightfield, ssmp.p, esmp.p, es.trajectory, diagnostics))
                     continue;
 
                 diagnostics.ValidTrajectoryCount++;
@@ -41,14 +42,45 @@ public class DtTrajectorySampler
         }
     }
 
-    private static bool SampleTrajectory
+    public static void SampleKinematicsOnly
     (
         DtJumpLinkBuilderConfig    acfg,
-        RcHeightfield              solid,
-        RcVec3f                    pa,
-        RcVec3f                    pb,
-        IDtTrajectory              tra,
+        DtEdgeSampler              es,
         DtJumpLinkBuildDiagnostics diagnostics
+    )
+    {
+        var nsamples = es.start.gsamples.Length;
+
+        for (var i = 0; i < nsamples; ++i)
+        {
+            var ssmp = es.start.gsamples[i];
+
+            if (!ssmp.validHeight)
+                continue;
+
+            foreach (var end in es.end)
+            {
+                var esmp = end.gsamples[i];
+
+                if (!esmp.validHeight)
+                    continue;
+
+                diagnostics.TrajectoryPairCount++;
+                if (!IsKinematicallyValid(acfg, ssmp.p, esmp.p, es.trajectory))
+                    continue;
+
+                ssmp.validTrajectory = true;
+                esmp.validTrajectory = true;
+            }
+        }
+    }
+
+    public static bool IsKinematicallyValid
+    (
+        DtJumpLinkBuilderConfig acfg,
+        RcVec3f                 pa,
+        RcVec3f                 pb,
+        IDtTrajectory           tra
     )
     {
         var time = tra.TimeToReach(pa, pb);
@@ -76,6 +108,21 @@ public class DtTrajectorySampler
                 return false;
         }
 
+        return true;
+    }
+
+    public static bool HasClearTrajectory
+    (
+        DtJumpLinkBuilderConfig    acfg,
+        RcHeightfield              solid,
+        RcVec3f                    pa,
+        RcVec3f                    pb,
+        IDtTrajectory              tra,
+        DtJumpLinkBuildDiagnostics diagnostics
+    )
+    {
+        var dist2D   = RcVec.Dist2D(pa, pb);
+        var deltaY   = pb.Y - pa.Y;
         var step     = MathF.Max(acfg.cellHeight, MathF.Min(acfg.cellSize, acfg.agentRadius * 0.5f));
         var d        = dist2D + MathF.Abs(deltaY);
         var nsamples = Math.Max(3, (int)MathF.Ceiling(d / step) + 1);

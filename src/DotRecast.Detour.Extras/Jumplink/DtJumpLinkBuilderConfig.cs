@@ -24,6 +24,8 @@ public class DtJumpLinkBuilderConfig
     public readonly float walkableDetourMargin;
     public readonly float SampleSpacing;
     public readonly float AdjacentMergeDistance;
+    public readonly float EdgeSampleStep;
+    public readonly float RadialScanStep;
 
     public DtJumpLinkBuilderConfig
     (
@@ -46,7 +48,9 @@ public class DtJumpLinkBuilderConfig
         float walkableDetourRatio   = 0f,
         float walkableDetourMargin  = 0f,
         float sampleSpacing         = 0f,
-        float adjacentMergeDistance = 0f
+        float adjacentMergeDistance = 0f,
+        float edgeSampleStep        = -1f,
+        float radialScanStep        = -1f
     )
     {
         this.cellSize    = cellSize;
@@ -77,6 +81,12 @@ public class DtJumpLinkBuilderConfig
         this.walkableDetourMargin = walkableDetourMargin;
         SampleSpacing             = sampleSpacing;
         AdjacentMergeDistance     = adjacentMergeDistance;
+        EdgeSampleStep = edgeSampleStep > 0f ?
+                             edgeSampleStep :
+                             cellSize;
+        RadialScanStep = radialScanStep > 0f ?
+                             radialScanStep :
+                             cellSize;
     }
 
     private static float TimeToFall

@@ -86,11 +86,52 @@ public static class RcAreas
 
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
 
-        var distanceToBoundary = ArrayPool<int>.Shared.Rent(compactHeightfield.spanCount);
+        var spanState = ArrayPool<byte>.Shared.Rent(compactHeightfield.spanCount);
 
         try
         {
-            ComputeBoundaryDistance(compactHeightfield, distanceToBoundary);
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref readonly var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+                {
+                    if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA)
+                    {
+                        spanState[spanIndex] = 0;
+                        continue;
+                    }
+
+                    ref readonly var span       = ref compactHeightfield.spans[spanIndex];
+                    var              isInterior = true;
+
+                    for (var direction = 0; direction < 4; ++direction)
+                    {
+                        var con = GetCon(span, direction);
+
+                        if (con == RC_NOT_CONNECTED)
+                        {
+                            isInterior = false;
+                            break;
+                        }
+
+                        var nx                = x                                                 + GetDirOffsetX(direction);
+                        var nz                = z                                                 + GetDirOffsetY(direction);
+                        var neighborSpanIndex = compactHeightfield.cells[nx + (nz * xSize)].index + con;
+
+                        if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
+                        {
+                            isInterior = false;
+                            break;
+                        }
+                    }
+
+                    spanState[spanIndex] = isInterior ?
+                                               (byte)1 :
+                                               (byte)0;
+                }
+            }
 
             Span<int> neighborSpanIndices = stackalloc int[4];
 
@@ -102,7 +143,7 @@ public static class RcAreas
                 for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
                 {
                     if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA ||
-                        distanceToBoundary[spanIndex]       != 0)
+                        spanState[spanIndex]                != 0)
                         continue;
 
                     ref readonly var span = ref compactHeightfield.spans[spanIndex];
@@ -132,18 +173,18 @@ public static class RcAreas
                         mask                     |= 1 << dir;
                     }
 
-                    if (CanSafelyErodeBoundarySpan(compactHeightfield, distanceToBoundary, x, z, mask, neighborSpanIndices))
-                        distanceToBoundary[spanIndex] = -1;
+                    if (CanSafelyErodeBoundarySpan(compactHeightfield, spanState, x, z, mask, neighborSpanIndices))
+                        spanState[spanIndex] = 2;
                 }
             }
 
             for (var spanIndex = 0; spanIndex < compactHeightfield.spanCount; ++spanIndex)
-                if (distanceToBoundary[spanIndex] < 0)
+                if (spanState[spanIndex] == 2)
                     compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(distanceToBoundary);
+            ArrayPool<byte>.Shared.Return(spanState);
         }
     }
 
@@ -201,7 +242,7 @@ public static class RcAreas
     private static bool CanSafelyErodeBoundarySpan
     (
         RcCompactHeightfield chf,
-        int[]                distanceToBoundary,
+        byte[]               spanState,
         int                  x,
         int                  z,
         int                  mask,
@@ -209,25 +250,25 @@ public static class RcAreas
     ) =>
         mask switch
         {
-            0b0001 => distanceToBoundary[neighborSpanIndices[0]] >= 2,
-            0b0010 => distanceToBoundary[neighborSpanIndices[1]] >= 2,
-            0b0100 => distanceToBoundary[neighborSpanIndices[2]] >= 2,
-            0b1000 => distanceToBoundary[neighborSpanIndices[3]] >= 2,
-            0b0111 => distanceToBoundary[neighborSpanIndices[1]] >= 2,
-            0b1110 => distanceToBoundary[neighborSpanIndices[2]] >= 2,
-            0b1101 => distanceToBoundary[neighborSpanIndices[3]] >= 2,
-            0b1011 => distanceToBoundary[neighborSpanIndices[0]] >= 2,
-            0b0011 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[0], 0, 1),
-            0b0110 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[1], 1, 2),
-            0b1100 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[2], 2, 3),
-            0b1001 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[3], 3, 0),
+            0b0001 => spanState[neighborSpanIndices[0]] == 1,
+            0b0010 => spanState[neighborSpanIndices[1]] == 1,
+            0b0100 => spanState[neighborSpanIndices[2]] == 1,
+            0b1000 => spanState[neighborSpanIndices[3]] == 1,
+            0b0111 => spanState[neighborSpanIndices[1]] == 1,
+            0b1110 => spanState[neighborSpanIndices[2]] == 1,
+            0b1101 => spanState[neighborSpanIndices[3]] == 1,
+            0b1011 => spanState[neighborSpanIndices[0]] == 1,
+            0b0011 => HasInteriorDiagonal(chf, spanState, x, z, neighborSpanIndices[0], 0, 1),
+            0b0110 => HasInteriorDiagonal(chf, spanState, x, z, neighborSpanIndices[1], 1, 2),
+            0b1100 => HasInteriorDiagonal(chf, spanState, x, z, neighborSpanIndices[2], 2, 3),
+            0b1001 => HasInteriorDiagonal(chf, spanState, x, z, neighborSpanIndices[3], 3, 0),
             _      => false
         };
 
     private static bool HasInteriorDiagonal
     (
         RcCompactHeightfield chf,
-        int[]                distanceToBoundary,
+        byte[]               spanState,
         int                  x,
         int                  z,
         int                  firstNeighborSpanIndex,
@@ -235,7 +276,7 @@ public static class RcAreas
         int                  secondDir
     )
     {
-        if (distanceToBoundary[firstNeighborSpanIndex] >= 2)
+        if (spanState[firstNeighborSpanIndex] == 1)
             return true;
 
         ref readonly var firstNeighbor = ref chf.spans[firstNeighborSpanIndex];
@@ -247,8 +288,8 @@ public static class RcAreas
         var dx      = x                                      + GetDirOffsetX(firstDir) + GetDirOffsetX(secondDir);
         var dz      = z                                      + GetDirOffsetY(firstDir) + GetDirOffsetY(secondDir);
         var diagIdx = chf.cells[dx + (dz * chf.width)].index + diagCon;
-        return chf.areas[diagIdx]          != RC_NULL_AREA &&
-               distanceToBoundary[diagIdx] >= 2;
+        return chf.areas[diagIdx] != RC_NULL_AREA &&
+               spanState[diagIdx] == 1;
     }
 
     private readonly record struct SphereColumnOffset
