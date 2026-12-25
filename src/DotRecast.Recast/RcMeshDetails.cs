@@ -1379,7 +1379,9 @@ public static class RcMeshDetails
         int                  bs,
         ref RcHeightPatch    hp,
         ref List<int>        queue,
-        int                  region
+        int                  region,
+        out int              minH,
+        out int              maxH
     )
     {
         // Note: Reads to the compact heightfield are offset by border size (bs)
@@ -1390,6 +1392,8 @@ public static class RcMeshDetails
         Array.Fill(hp.data, RC_UNSET_HEIGHT, 0, (hp.width * hp.height) - 0);
 
         var empty = true;
+        minH = int.MaxValue;
+        maxH = int.MinValue;
 
         // We cannot sample from this poly if it was created from polys
         // of different regions. If it was then it could potentially be overlapping
@@ -1416,6 +1420,13 @@ public static class RcMeshDetails
                             // Store height
                             hp.data[hx + (hy * hp.width)] = s.y;
                             empty                         = false;
+
+                            if (s.y < minH)
+                                minH = s.y;
+
+                            if (s.y > maxH)
+                                maxH = s.y;
+
                             // If any of the neighbours is not in same region,
                             // add the current location as flood fill start
                             var border = false;
@@ -1449,7 +1460,11 @@ public static class RcMeshDetails
         // or if it could potentially be overlapping polygons of the same region,
         // then use the center as the seed point.
         if (empty)
+        {
             SeedArrayWithPolyCenter(ctx, chf, meshpolys, poly, npoly, verts, bs, hp, queue);
+            minH = 0;
+            maxH = RC_SPAN_MAX_HEIGHT;
+        }
 
         var head = 0;
 
@@ -1482,6 +1497,13 @@ public static class RcMeshDetails
                 ref var @as = ref chf.spans[ai];
 
                 hp.data[hx + (hy * hp.width)] = @as.y;
+
+                if (@as.y < minH)
+                    minH = @as.y;
+
+                if (@as.y > maxH)
+                    maxH = @as.y;
+
                 Push3(queue, ax, ay, ai);
             }
         }
@@ -1595,17 +1617,27 @@ public static class RcMeshDetails
             var p = i * nvp * 2;
 
             // Store polygon vertices for processing.
-            var npoly = 0;
+            var npoly    = 0;
+            var polyMinY = float.MaxValue;
+            var polyMaxY = float.MinValue;
 
             for (var j = 0; j < nvp; ++j)
             {
                 if (mesh.polys[p + j] == RC_MESH_NULL_IDX)
                     break;
 
-                var v = mesh.polys[p + j] * 3;
+                var v  = mesh.polys[p + j] * 3;
+                var py = mesh.verts[v + 1] * ch;
                 poly[(j * 3) + 0] = mesh.verts[v + 0] * cs;
-                poly[(j * 3) + 1] = mesh.verts[v + 1] * ch;
+                poly[(j * 3) + 1] = py;
                 poly[(j * 3) + 2] = mesh.verts[v + 2] * cs;
+
+                if (py < polyMinY)
+                    polyMinY = py;
+
+                if (py > polyMaxY)
+                    polyMaxY = py;
+
                 npoly++;
             }
 
@@ -1614,26 +1646,56 @@ public static class RcMeshDetails
             hp.ymin   = bounds[(i * 4) + 2];
             hp.width  = bounds[(i * 4) + 1] - bounds[(i * 4) + 0];
             hp.height = bounds[(i * 4) + 3] - bounds[(i * 4) + 2];
-            GetHeightData(ctx, chf, mesh.polys, p, npoly, mesh.verts, borderSize, ref hp, ref arr, mesh.regs[i]);
+            GetHeightData(ctx, chf, mesh.polys, p, npoly, mesh.verts, borderSize, ref hp, ref arr, mesh.regs[i], out var minH, out var maxH);
 
-            // Build detail mesh.
-            var nverts = BuildPolyDetail
-            (
-                ctx,
-                poly,
-                npoly,
-                sampleDist,
-                sampleMaxError,
-                heightSearchRadius,
-                chf,
-                hp,
-                verts,
-                ref tris,
-                ref edges,
-                ref samples,
-                scratch.Edge,
-                scratch.Hull
-            );
+            int nverts;
+
+            if (npoly                                                           >= 3    &&
+                minH                                                            <= maxH &&
+                MathF.Max(polyMaxY, maxH * ch) - MathF.Min(polyMinY, minH * ch) <= sampleMaxError)
+            {
+                nverts = npoly;
+
+                for (var j = 0; j < npoly; ++j)
+                    Copy(verts, j * 3, poly, j * 3);
+
+                tris.Clear();
+                var hull = scratch.Hull;
+
+                for (var j = 0; j < npoly; ++j)
+                    hull[j] = j;
+
+                for (var j = 1; j < npoly - 1; ++j)
+                {
+                    tris.Add(0);
+                    tris.Add(j);
+                    tris.Add(j + 1);
+                    tris.Add(0);
+                }
+
+                SetTriFlags(tris, npoly, hull);
+            }
+            else
+            {
+                // Build detail mesh.
+                nverts = BuildPolyDetail
+                (
+                    ctx,
+                    poly,
+                    npoly,
+                    sampleDist,
+                    sampleMaxError,
+                    heightSearchRadius,
+                    chf,
+                    hp,
+                    verts,
+                    ref tris,
+                    ref edges,
+                    ref samples,
+                    scratch.Edge,
+                    scratch.Hull
+                );
+            }
 
             // Move detail verts to world space.
             for (var j = 0; j < nverts; ++j)
