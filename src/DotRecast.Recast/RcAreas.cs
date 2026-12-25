@@ -53,55 +53,13 @@ public static class RcAreas
         RcCompactHeightfield compactHeightfield
     )
     {
-        var xSize = compactHeightfield.width;
-        var zSize = compactHeightfield.height;
-
         using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
 
         var distanceToBoundary = ArrayPool<int>.Shared.Rent(compactHeightfield.spanCount);
 
         try
         {
-            Array.Fill(distanceToBoundary, 255, 0, compactHeightfield.spanCount);
-
-            // Mark boundary cells.
-            for (var z = 0; z < zSize; ++z)
-            for (var x = 0; x < xSize; ++x)
-            {
-                ref var cell = ref compactHeightfield.cells[x + (z * xSize)];
-
-                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
-                    if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA)
-                        distanceToBoundary[spanIndex] = 0;
-                    else
-                    {
-                        ref var span = ref compactHeightfield.spans[spanIndex];
-
-                        // Check that there is a non-null adjacent span in each of the 4 cardinal directions.
-                        var neighborCount = 0;
-
-                        for (var direction = 0; direction < 4; ++direction)
-                        {
-                            var neighborConnection = GetCon(span, direction);
-                            if (neighborConnection == RC_NOT_CONNECTED)
-                                break;
-
-                            var neighborX         = x                                                               + GetDirOffsetX(direction);
-                            var neighborZ         = z                                                               + GetDirOffsetY(direction);
-                            var neighborSpanIndex = compactHeightfield.cells[neighborX + (neighborZ * xSize)].index + GetCon(span, direction);
-                            if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
-                                break;
-
-                            neighborCount++;
-                        }
-
-                        // At least one missing neighbour, so this is a boundary cell.
-                        if (neighborCount != 4)
-                            distanceToBoundary[spanIndex] = 0;
-                    }
-            }
-
-            PropagateBoundaryDistance(compactHeightfield, distanceToBoundary);
+            ComputeBoundaryDistance(compactHeightfield, distanceToBoundary);
 
             var minBoundaryDistance = erosionRadius * 2;
             for (var spanIndex = 0; spanIndex < compactHeightfield.spanCount; ++spanIndex)
@@ -112,6 +70,185 @@ public static class RcAreas
         {
             ArrayPool<int>.Shared.Return(distanceToBoundary);
         }
+    }
+
+    public static void ErodeWalkableBoundaryPreservingNarrow
+    (
+        RcContext            context,
+        RcCompactHeightfield compactHeightfield
+    )
+    {
+        if (compactHeightfield.spanCount == 0)
+            return;
+
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
+
+        using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
+
+        var distanceToBoundary = ArrayPool<int>.Shared.Rent(compactHeightfield.spanCount);
+
+        try
+        {
+            ComputeBoundaryDistance(compactHeightfield, distanceToBoundary);
+
+            Span<int> neighborSpanIndices = stackalloc int[4];
+
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref readonly var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+                {
+                    if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA ||
+                        distanceToBoundary[spanIndex]       != 0)
+                        continue;
+
+                    ref readonly var span = ref compactHeightfield.spans[spanIndex];
+                    var              mask = 0;
+
+                    for (var dir = 0; dir < 4; ++dir)
+                    {
+                        var con = GetCon(span, dir);
+
+                        if (con == RC_NOT_CONNECTED)
+                        {
+                            neighborSpanIndices[dir] = -1;
+                            continue;
+                        }
+
+                        var nx   = x                                                 + GetDirOffsetX(dir);
+                        var nz   = z                                                 + GetDirOffsetY(dir);
+                        var nIdx = compactHeightfield.cells[nx + (nz * xSize)].index + con;
+
+                        if (compactHeightfield.areas[nIdx] == RC_NULL_AREA)
+                        {
+                            neighborSpanIndices[dir] = -1;
+                            continue;
+                        }
+
+                        neighborSpanIndices[dir] =  nIdx;
+                        mask                     |= 1 << dir;
+                    }
+
+                    if (CanSafelyErodeBoundarySpan(compactHeightfield, distanceToBoundary, x, z, mask, neighborSpanIndices))
+                        distanceToBoundary[spanIndex] = -1;
+                }
+            }
+
+            for (var spanIndex = 0; spanIndex < compactHeightfield.spanCount; ++spanIndex)
+                if (distanceToBoundary[spanIndex] < 0)
+                    compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(distanceToBoundary);
+        }
+    }
+
+    private static void ComputeBoundaryDistance
+    (
+        RcCompactHeightfield compactHeightfield,
+        int[]                distanceToBoundary
+    )
+    {
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
+
+        Array.Fill(distanceToBoundary, 255, 0, compactHeightfield.spanCount);
+
+        for (var z = 0; z < zSize; ++z)
+        for (var x = 0; x < xSize; ++x)
+        {
+            ref readonly var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+            for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+            {
+                if (compactHeightfield.areas[spanIndex] == RC_NULL_AREA)
+                {
+                    distanceToBoundary[spanIndex] = 0;
+                    continue;
+                }
+
+                ref readonly var span          = ref compactHeightfield.spans[spanIndex];
+                var              neighborCount = 0;
+
+                for (var direction = 0; direction < 4; ++direction)
+                {
+                    var con = GetCon(span, direction);
+                    if (con == RC_NOT_CONNECTED)
+                        break;
+
+                    var nx                = x                                                 + GetDirOffsetX(direction);
+                    var nz                = z                                                 + GetDirOffsetY(direction);
+                    var neighborSpanIndex = compactHeightfield.cells[nx + (nz * xSize)].index + con;
+
+                    if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
+                        break;
+
+                    neighborCount++;
+                }
+
+                if (neighborCount != 4)
+                    distanceToBoundary[spanIndex] = 0;
+            }
+        }
+
+        PropagateBoundaryDistance(compactHeightfield, distanceToBoundary);
+    }
+
+    private static bool CanSafelyErodeBoundarySpan
+    (
+        RcCompactHeightfield chf,
+        int[]                distanceToBoundary,
+        int                  x,
+        int                  z,
+        int                  mask,
+        ReadOnlySpan<int>    neighborSpanIndices
+    ) =>
+        mask switch
+        {
+            0b0001 => distanceToBoundary[neighborSpanIndices[0]] >= 2,
+            0b0010 => distanceToBoundary[neighborSpanIndices[1]] >= 2,
+            0b0100 => distanceToBoundary[neighborSpanIndices[2]] >= 2,
+            0b1000 => distanceToBoundary[neighborSpanIndices[3]] >= 2,
+            0b0111 => distanceToBoundary[neighborSpanIndices[1]] >= 2,
+            0b1110 => distanceToBoundary[neighborSpanIndices[2]] >= 2,
+            0b1101 => distanceToBoundary[neighborSpanIndices[3]] >= 2,
+            0b1011 => distanceToBoundary[neighborSpanIndices[0]] >= 2,
+            0b0011 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[0], 0, 1),
+            0b0110 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[1], 1, 2),
+            0b1100 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[2], 2, 3),
+            0b1001 => HasInteriorDiagonal(chf, distanceToBoundary, x, z, neighborSpanIndices[3], 3, 0),
+            _      => false
+        };
+
+    private static bool HasInteriorDiagonal
+    (
+        RcCompactHeightfield chf,
+        int[]                distanceToBoundary,
+        int                  x,
+        int                  z,
+        int                  firstNeighborSpanIndex,
+        int                  firstDir,
+        int                  secondDir
+    )
+    {
+        if (distanceToBoundary[firstNeighborSpanIndex] >= 2)
+            return true;
+
+        ref readonly var firstNeighbor = ref chf.spans[firstNeighborSpanIndex];
+        var              diagCon       = GetCon(firstNeighbor, secondDir);
+
+        if (diagCon == RC_NOT_CONNECTED)
+            return false;
+
+        var dx      = x                                      + GetDirOffsetX(firstDir) + GetDirOffsetX(secondDir);
+        var dz      = z                                      + GetDirOffsetY(firstDir) + GetDirOffsetY(secondDir);
+        var diagIdx = chf.cells[dx + (dz * chf.width)].index + diagCon;
+        return chf.areas[diagIdx]          != RC_NULL_AREA &&
+               distanceToBoundary[diagIdx] >= 2;
     }
 
     private readonly record struct SphereColumnOffset
@@ -208,7 +345,7 @@ public static class RcAreas
 
                     var y = compactHeightfield.spans[spanIndex].y;
 
-                    if (HasSphereSolidOverlap(solidHeightfield, x, z, y, offsetSpan))
+                    if (HasSphereSolidOverlap(solidHeightfield, x, z, y, compactHeightfield.walkableClimb, offsetSpan))
                         compactHeightfield.areas[spanIndex] = RC_NULL_AREA;
                 }
             }
@@ -463,6 +600,7 @@ public static class RcAreas
         int                              x,
         int                              z,
         int                              footY,
+        int                              walkableClimb,
         ReadOnlySpan<SphereColumnOffset> offsets
     )
     {
@@ -484,7 +622,10 @@ public static class RcAreas
             if (spanIndex == 0)
                 continue;
 
-            var solidMinY  = footY + offset.SolidMinDyVoxel;
+            var solidMinY = footY + offset.SolidMinDyVoxel;
+            var obstacleMinY = walkableClimb > 0 ?
+                                   Math.Min(solidMinY, footY + walkableClimb) :
+                                   solidMinY;
             var solidMaxY  = footY + offset.SolidMaxDyVoxel;
             var centerMinY = footY + offset.CenterMinDyVoxel;
             var centerMaxY = footY + offset.CenterMaxDyVoxel;
@@ -496,11 +637,13 @@ public static class RcAreas
                 if (s.smin >= solidMaxY)
                     break;
 
-                if (s.smax > solidMinY)
+                if (s.area == RC_NULL_AREA)
                 {
-                    if (s.area == RC_NULL_AREA)
+                    if (s.smax > obstacleMinY)
                         return true;
-
+                }
+                else if (s.smax > solidMinY)
+                {
                     if (s.smin         > solidMinY                      ||
                         s.smax - footY > offset.MaxWalkableSlopeDyVoxel ||
                         (offset.HasCenterOverlap && s.smax > centerMinY && s.smin < centerMaxY))
