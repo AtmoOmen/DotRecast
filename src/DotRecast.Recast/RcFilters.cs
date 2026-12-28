@@ -19,6 +19,7 @@ freely, subject to the following restrictions:
 */
 
 using System;
+using System.Buffers;
 using DotRecast.Core;
 
 namespace DotRecast.Recast;
@@ -243,4 +244,361 @@ public static class RcFilters
                 span.area = RC_NULL_AREA;
         }
     }
+
+    public static void BridgeWalkableLowObstacles
+    (
+        RcContext     context,
+        int           walkableHeight,
+        int           walkableClimb,
+        int           maxBridgeWidth,
+        ulong         bridgeableAreaMask,
+        int           mixedAreaFallback,
+        RcHeightfield heightfield
+    )
+    {
+        if (walkableClimb      <= 0 ||
+            maxBridgeWidth     <= 0 ||
+            bridgeableAreaMask == 0)
+            return;
+
+        using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_FILTER_LOW_OBSTACLES);
+
+        var xSize = heightfield.width;
+        var zSize = heightfield.height;
+        var spans = heightfield.spans;
+        var pool  = heightfield.spanPool;
+
+        var promoted      = ArrayPool<PromotedSpan>.Shared.Rent(INITIAL_PROMOTED_CAPACITY);
+        var promotedCount = 0;
+
+        try
+        {
+            for (var z = 0; z < zSize; ++z)
+            {
+                var rowBase = z * xSize;
+
+                for (var x = 0; x < xSize; ++x)
+                for (var spanIndex = spans[x + rowBase]; spanIndex != 0; spanIndex = pool.Span(spanIndex).next)
+                {
+                    ref readonly var span = ref pool.Span(spanIndex);
+
+                    if (span.area != RC_NULL_AREA)
+                        continue;
+
+                    var floor = span.smax;
+                    var ceiling = span.next != 0 ?
+                                      pool.Span(span.next).smin :
+                                      RC_SPAN_MAX_HEIGHT;
+
+                    if (ceiling - floor < walkableHeight)
+                        continue;
+
+                    if (!TryFindBridgeArea
+                        (
+                            spans,
+                            pool,
+                            xSize,
+                            zSize,
+                            x,
+                            z,
+                            floor,
+                            ceiling,
+                            walkableHeight,
+                            walkableClimb,
+                            maxBridgeWidth,
+                            bridgeableAreaMask,
+                            mixedAreaFallback,
+                            out var targetArea
+                        ))
+                        continue;
+
+                    if (promotedCount == promoted.Length)
+                    {
+                        var resized = ArrayPool<PromotedSpan>.Shared.Rent(promoted.Length * 2);
+                        Array.Copy(promoted, resized, promotedCount);
+                        ArrayPool<PromotedSpan>.Shared.Return(promoted);
+                        promoted = resized;
+                    }
+
+                    promoted[promotedCount++] = new(spanIndex, targetArea);
+                }
+            }
+
+            for (var i = 0; i < promotedCount; ++i)
+                pool.Span(promoted[i].SpanIndex).area = promoted[i].Area;
+        }
+        finally
+        {
+            ArrayPool<PromotedSpan>.Shared.Return(promoted);
+        }
+    }
+
+    private static bool TryFindBridgeArea
+    (
+        uint[]     spans,
+        RcSpanPool pool,
+        int        xSize,
+        int        zSize,
+        int        x,
+        int        z,
+        int        floor,
+        int        ceiling,
+        int        walkableHeight,
+        int        walkableClimb,
+        int        maxBridgeWidth,
+        ulong      bridgeableAreaMask,
+        int        mixedAreaFallback,
+        out int    targetArea
+    )
+    {
+        foreach (var (dx, dz) in BridgeAxes)
+        {
+            if (!TryScanBridgeDirection
+                (
+                    spans,
+                    pool,
+                    xSize,
+                    zSize,
+                    x,
+                    z,
+                    -dx,
+                    -dz,
+                    floor,
+                    ceiling,
+                    walkableHeight,
+                    walkableClimb,
+                    maxBridgeWidth,
+                    bridgeableAreaMask,
+                    out var negEnd
+                ))
+                continue;
+
+            var maxPosSteps = maxBridgeWidth - negEnd.Distance + 1;
+
+            if (!TryScanBridgeDirection
+                (
+                    spans,
+                    pool,
+                    xSize,
+                    zSize,
+                    x,
+                    z,
+                    dx,
+                    dz,
+                    floor,
+                    ceiling,
+                    walkableHeight,
+                    walkableClimb,
+                    maxPosSteps,
+                    bridgeableAreaMask,
+                    out var posEnd
+                ))
+                continue;
+
+            if (Math.Abs(negEnd.Floor - posEnd.Floor) > walkableClimb)
+                continue;
+
+            var minEndFloor   = Math.Min(negEnd.Floor, posEnd.Floor);
+            var maxEndFloor   = Math.Max(negEnd.Floor, posEnd.Floor);
+            var minEndCeiling = Math.Min(negEnd.Ceiling, posEnd.Ceiling);
+
+            if (minEndCeiling - maxEndFloor < walkableHeight)
+                continue;
+
+            var minGapFloor   = Math.Min(floor, Math.Min(negEnd.MinGapFloor, posEnd.MinGapFloor));
+            var maxGapFloor   = Math.Max(floor, Math.Max(negEnd.MaxGapFloor, posEnd.MaxGapFloor));
+            var minGapCeiling = Math.Min(ceiling, Math.Min(negEnd.MinGapCeiling, posEnd.MinGapCeiling));
+
+            if (minGapFloor < minEndFloor - walkableClimb ||
+                maxGapFloor > minEndFloor + walkableClimb)
+                continue;
+
+            if (Math.Min(minGapCeiling, minEndCeiling) - Math.Max(maxGapFloor, maxEndFloor) < walkableHeight)
+                continue;
+
+            targetArea = negEnd.Area == posEnd.Area ?
+                             negEnd.Area :
+                             mixedAreaFallback;
+            return true;
+        }
+
+        targetArea = RC_NULL_AREA;
+        return false;
+    }
+
+    private static bool TryScanBridgeDirection
+    (
+        uint[]             spans,
+        RcSpanPool         pool,
+        int                xSize,
+        int                zSize,
+        int                startX,
+        int                startZ,
+        int                dirX,
+        int                dirZ,
+        int                startFloor,
+        int                startCeiling,
+        int                walkableHeight,
+        int                walkableClimb,
+        int                maxSteps,
+        ulong              bridgeableAreaMask,
+        out BridgeEndpoint endpoint
+    )
+    {
+        var prevFloor     = startFloor;
+        var prevCeiling   = startCeiling;
+        var minGapFloor   = startFloor;
+        var maxGapFloor   = startFloor;
+        var minGapCeiling = startCeiling;
+
+        for (var step = 1; step <= maxSteps; ++step)
+        {
+            var nx = startX + (dirX * step);
+            var nz = startZ + (dirZ * step);
+
+            if ((uint)nx >= (uint)xSize ||
+                (uint)nz >= (uint)zSize)
+                break;
+
+            var columnHead = spans[nx + (nz * xSize)];
+
+            if (TryFindMatchingSpan
+                (
+                    pool,
+                    columnHead,
+                    prevFloor,
+                    prevCeiling,
+                    walkableHeight,
+                    walkableClimb,
+                    bridgeableAreaMask,
+                    matchWalkable: true,
+                    out var endFloor,
+                    out var endCeiling,
+                    out var endArea
+                ))
+            {
+                endpoint = new(step, endFloor, endCeiling, endArea, minGapFloor, maxGapFloor, minGapCeiling);
+                return true;
+            }
+
+            if (step >= maxSteps)
+                break;
+
+            if (!TryFindMatchingSpan
+                (
+                    pool,
+                    columnHead,
+                    prevFloor,
+                    prevCeiling,
+                    walkableHeight,
+                    walkableClimb,
+                    bridgeableAreaMask,
+                    matchWalkable: false,
+                    out var midFloor,
+                    out var midCeiling,
+                    out _
+                ))
+                break;
+
+            minGapFloor   = Math.Min(minGapFloor, midFloor);
+            maxGapFloor   = Math.Max(maxGapFloor, midFloor);
+            minGapCeiling = Math.Min(minGapCeiling, midCeiling);
+            prevFloor     = midFloor;
+            prevCeiling   = midCeiling;
+        }
+
+        endpoint = default;
+        return false;
+    }
+
+    private static bool TryFindMatchingSpan
+    (
+        RcSpanPool pool,
+        uint       columnHead,
+        int        refFloor,
+        int        refCeiling,
+        int        walkableHeight,
+        int        walkableClimb,
+        ulong      bridgeableAreaMask,
+        bool       matchWalkable,
+        out int    matchedFloor,
+        out int    matchedCeiling,
+        out int    matchedArea
+    )
+    {
+        for (var spanIndex = columnHead; spanIndex != 0; spanIndex = pool.Span(spanIndex).next)
+        {
+            ref readonly var span  = ref pool.Span(spanIndex);
+            var              floor = span.smax;
+
+            if (floor > refFloor + walkableClimb)
+                break;
+
+            if (floor < refFloor - walkableClimb)
+                continue;
+
+            var isBridgeableWalkable = span.area                                 != RC_NULL_AREA &&
+                                       span.area                                 < 64            &&
+                                       ((1UL << span.area) & bridgeableAreaMask) != 0;
+
+            if (matchWalkable)
+            {
+                if (!isBridgeableWalkable)
+                    continue;
+            }
+            else if (span.area != RC_NULL_AREA)
+                continue;
+
+            var ceiling = span.next != 0 ?
+                              pool.Span(span.next).smin :
+                              RC_SPAN_MAX_HEIGHT;
+
+            if (ceiling - floor < walkableHeight)
+                continue;
+
+            if (Math.Min(refCeiling, ceiling) - Math.Max(refFloor, floor) < walkableHeight)
+                continue;
+
+            matchedFloor   = floor;
+            matchedCeiling = ceiling;
+            matchedArea    = span.area;
+            return true;
+        }
+
+        matchedFloor   = 0;
+        matchedCeiling = 0;
+        matchedArea    = RC_NULL_AREA;
+        return false;
+    }
+
+    private readonly record struct PromotedSpan
+    (
+        uint SpanIndex,
+        int  Area
+    );
+
+    private readonly record struct BridgeEndpoint
+    (
+        int Distance,
+        int Floor,
+        int Ceiling,
+        int Area,
+        int MinGapFloor,
+        int MaxGapFloor,
+        int MinGapCeiling
+    );
+
+    #region 常量
+
+    private const int INITIAL_PROMOTED_CAPACITY = 256;
+
+    private static readonly (int Dx, int Dz)[] BridgeAxes =
+    [
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (1, -1)
+    ];
+
+    #endregion
 }
