@@ -680,7 +680,9 @@ public class DtNavMesh
 
                 return connectPolys;
             },
-            static _ => { }
+            static _ =>
+            {
+            }
         );
 
         // 阶段4：并行解析跨瓦片 off-mesh 落点，再轻量串行写回链接
@@ -1073,7 +1075,7 @@ public class DtNavMesh
 
                 var     idx  = AllocLink(tile);
                 ref var link = ref tile.links[idx];
-                link.refs      = @base | poly.neis[j] - 1;
+                link.refs      = @base | (poly.neis[j] - 1);
                 link.edge      = (byte)j;
                 link.side      = 0xff;
                 link.bmin      = link.bmax = 0;

@@ -71,18 +71,14 @@ public class DtJumpLinkBuilder
             diagnostics.EdgeCount += tileEdges.Length;
 
             if (tileEdges.Length == 0)
-            {
                 continue;
-            }
 
             var stageStart = Stopwatch.GetTimestamp();
             var query      = GetGroundQuery(acfg, results[tile], diagnostics);
             diagnostics.GroundQueryMs += Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds;
 
             if (query == null)
-            {
                 continue;
-            }
 
             var minLengthSq        = acfg.minEdgeLength * acfg.minEdgeLength;
             var filterMicroIslands = acfg.SampleSpacing > 0f && type.Bit == DtJumpLinkType.EDGE_CLIMB_DOWN_BIT;
@@ -697,10 +693,8 @@ public class DtJumpLinkBuilder
                 return true;
 
             for (var j = 0; j < polyB.vertCount; ++j)
-            {
                 if (polyB.neis[j] == neiA)
                     return true;
-            }
         }
 
         return false;
@@ -716,10 +710,8 @@ public class DtJumpLinkBuilder
         navMesh.GetTileAndPolyByRefUnsafe(polyRef, out var tile, out var poly);
 
         for (var i = 0; i < poly.vertCount; ++i)
-        {
             if (poly.neis[i] != 0)
                 return false;
-        }
 
         var verts = tile.data.verts;
         var v0    = poly.verts[0] * 3;

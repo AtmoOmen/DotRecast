@@ -16,7 +16,10 @@ public static class RcProcess
             // OS에 따라 다른 명령 실행
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                var psi = new ProcessStartInfo("cmd", $"/c start {url}") { CreateNoWindow = true };
+                var psi = new ProcessStartInfo("cmd", $"/c start {url}")
+                {
+                    CreateNoWindow = true
+                };
                 Process.Start(psi);
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))

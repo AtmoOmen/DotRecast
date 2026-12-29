@@ -29,7 +29,7 @@ public readonly struct RcAreaModification
 
     /**
      * Mask is set to all available bits, which means value is fully applied
-     * 
+     *
      * @param value
      * The area id to apply. [Limit: &lt;= #RC_AREA_FLAGS_MASK]
      */

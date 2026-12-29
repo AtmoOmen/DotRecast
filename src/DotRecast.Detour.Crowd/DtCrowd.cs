@@ -420,7 +420,7 @@ public class DtCrowd
 
     /**
      * Gets the active agents int the agent pool.
-     * 
+     *
      * @return List of active agents
      */
     public IList<DtCrowdAgent> GetActiveAgents() =>

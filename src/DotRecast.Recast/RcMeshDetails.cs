@@ -820,13 +820,9 @@ public static class RcMeshDetails
             tris.Add(0);
 
             if (dleft < dright)
-            {
                 left = nleft;
-            }
             else
-            {
                 right = nright;
-            }
         }
     }
 
@@ -1291,7 +1287,9 @@ public static class RcMeshDetails
             // directly towards the center in the Y-axis; otherwise prefer
             // direction in the X-axis
             int directDir;
+
             if (cx == pcx)
+            {
                 directDir = GetDirForOffset
                 (
                     0,
@@ -1299,7 +1297,9 @@ public static class RcMeshDetails
                         1 :
                         -1
                 );
+            }
             else
+            {
                 directDir = GetDirForOffset
                 (
                     pcx > cx ?
@@ -1307,6 +1307,7 @@ public static class RcMeshDetails
                         -1,
                     0
                 );
+            }
 
             // Push the direct dir last so we start with this on next iteration
             var tmp = dirs[3];

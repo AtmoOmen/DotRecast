@@ -59,7 +59,6 @@ public class DtEdgeExtractor
                 }
 
                 for (var j = 0; j < vertCount; ++j)
-                {
                     // Skip connected edges.
                     if ((mesh.polys[p + nvp + j] & 0x8000) != 0)
                     {
@@ -91,7 +90,6 @@ public class DtEdgeExtractor
                             edges.Add(e);
                         }
                     }
-                }
             }
         }
 

@@ -45,9 +45,7 @@ public static class RcRegions
         public WatershedWorkspace()
         {
             for (var i = 0; i < Levels.Length; ++i)
-            {
                 Levels[i] = new(256);
-            }
         }
     }
 
@@ -429,9 +427,7 @@ public static class RcRegions
                 var i     = entry.index;
 
                 if (srcReg[i] != 0)
-                {
                     continue;
-                }
 
                 var              region   = 0;
                 var              distance = 0xffff;
@@ -443,9 +439,7 @@ public static class RcRegions
                     var connection = GetCon(span, dir);
 
                     if (connection == RC_NOT_CONNECTED)
-                    {
                         continue;
-                    }
 
                     var x         = entry.x                      + GetDirOffsetX(dir);
                     var y         = entry.y                      + GetDirOffsetY(dir);
@@ -456,9 +450,7 @@ public static class RcRegions
                         (candidate & RC_BORDER_REG) != 0    ||
                         chf.areas[neighbor]         != area ||
                         srcDist[neighbor] + 2       >= distance)
-                    {
                         continue;
-                    }
 
                     region   = candidate;
                     distance = srcDist[neighbor] + 2;
@@ -476,9 +468,7 @@ public static class RcRegions
             remaining = pending;
 
             if (dirtyEntries.Count == 0)
-            {
                 break;
-            }
 
             foreach (ref readonly var change in CollectionsMarshal.AsSpan(dirtyEntries))
             {
@@ -488,9 +478,7 @@ public static class RcRegions
 
             if (level       > 0 &&
                 ++iteration >= maxIter)
-            {
                 break;
-            }
         }
 
         stack.RemoveRange(remaining, stack.Count - remaining);
@@ -509,9 +497,7 @@ public static class RcRegions
         startLevel >>= 1;
 
         foreach (var stack in stacks)
-        {
             stack.Clear();
-        }
 
         // put all cells in the level range into the appropriate stacks
         for (var y = 0; y < h; ++y)
@@ -547,9 +533,7 @@ public static class RcRegions
         foreach (var entry in srcStack)
         {
             if (srcReg[entry.index] == 0)
-            {
                 dstStack.Add(entry);
-            }
         }
     }
 
@@ -609,9 +593,7 @@ public static class RcRegions
         {
             if (connection == regb.id &&
                 ++count    > 1)
-            {
                 return false;
-            }
         }
 
         return !rega.floors.Contains(regb.id);
@@ -677,9 +659,7 @@ public static class RcRegions
         RemoveAdjacentNeighbours(rega);
 
         foreach (var floor in regb.floors)
-        {
             AddUniqueFloorRegion(rega, floor);
-        }
 
         rega.spanCount += regb.spanCount;
         regb.spanCount =  0;
@@ -997,9 +977,7 @@ public static class RcRegions
                 foreach (var connection in reg.connections)
                 {
                     if ((connection & RC_BORDER_REG) != 0)
-                    {
                         continue;
-                    }
 
                     var mreg = regions[connection];
                     if (mreg.id == 0 || (mreg.id & RC_BORDER_REG) != 0 || mreg.overlap)
@@ -1220,9 +1198,7 @@ public static class RcRegions
 
                     // Skip if the neighbour is overlapping root region.
                     if (root.floors.Contains(nei))
-                    {
                         continue;
-                    }
 
                     // Deepen
                     stack.Add(nei);
@@ -1232,9 +1208,7 @@ public static class RcRegions
 
                     // Merge current layers to root.
                     foreach (var floor in regn.floors)
-                    {
                         AddUniqueFloorRegion(root, floor);
-                    }
 
                     root.ymin             =  Math.Min(root.ymin, regn.ymin);
                     root.ymax             =  Math.Max(root.ymax, regn.ymax);
@@ -1573,9 +1547,7 @@ public static class RcRegions
             workspace.Distances = GC.AllocateUninitializedArray<int>(capacity);
         }
         else
-        {
             Array.Clear(workspace.Regions, 0, chf.spanCount);
-        }
 
         var srcReg   = workspace.Regions;
         var srcDist  = workspace.Distances;
@@ -1638,9 +1610,7 @@ public static class RcRegions
             {
                 if (srcReg[current.index] == 0 &&
                     FloodRegion(current.x, current.y, current.index, level, regionId, chf, srcReg, srcDist, stack))
-                {
                     regionId++;
-                }
             }
 
             ctx.StopTimer(RcTimerLabel.RC_TIMER_BUILD_REGIONS_FLOOD);

@@ -1011,6 +1011,7 @@ public static class RcContours
                         if (regions[cont.reg].outline != null)
                         {
                             ctx.Warn("rcBuildContours: Multiple outlines for region " + cont.reg + ".");
+
                             if (areas[i] > outlineAreas[cont.reg])
                             {
                                 regions[cont.reg].outline = cont;

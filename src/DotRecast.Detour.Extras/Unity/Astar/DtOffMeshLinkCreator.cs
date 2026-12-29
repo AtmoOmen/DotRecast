@@ -55,7 +55,7 @@ public class DtOffMeshLinkCreator
                     connection.poly   = poly;
                     connection.pos[0] = l.clamped1;
                     connection.pos[1] = l.clamped2;
-                    connection.rad = 0.1f;
+                    connection.rad    = 0.1f;
                     connection.side = startTile == endTile ?
                                           0xFF :
                                           DtNavMeshBuilder.ClassifyOffMeshPoint(connection.pos[1], startTile.header.bmin, startTile.header.bmax);

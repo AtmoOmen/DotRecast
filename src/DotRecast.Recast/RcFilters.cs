@@ -471,7 +471,7 @@ public static class RcFilters
                     walkableHeight,
                     walkableClimb,
                     bridgeableAreaMask,
-                    matchWalkable: true,
+                    true,
                     out var endFloor,
                     out var endCeiling,
                     out var endArea
@@ -493,7 +493,7 @@ public static class RcFilters
                     walkableHeight,
                     walkableClimb,
                     bridgeableAreaMask,
-                    matchWalkable: false,
+                    false,
                     out var midFloor,
                     out var midCeiling,
                     out _

@@ -108,56 +108,52 @@ public static class RcCompacts
         var maxLayerIndex = 0;
 
         for (var z = 0; z < zSize; ++z)
+        for (var x = 0; x < xSize; ++x)
         {
-            for (var x = 0; x < xSize; ++x)
-            {
-                var              column = x + (z * xSize);
-                ref readonly var cell   = ref cells[column];
+            var              column = x + (z * xSize);
+            ref readonly var cell   = ref cells[column];
 
-                for (var i = cell.index; i < cell.index + cell.count; ++i)
-                {
-                    var span = RcCompactSpanBuilder.NewBuilder(ref spans[i]);
-                    SetCon
-                    (
-                        ref span,
-                        0,
-                        x > 0 ?
-                            FindLayer(column - 1, span.y, span.h) :
-                            RC_NOT_CONNECTED
-                    );
-                    SetCon
-                    (
-                        ref span,
-                        1,
-                        z + 1 < zSize ?
-                            FindLayer(column + xSize, span.y, span.h) :
-                            RC_NOT_CONNECTED
-                    );
-                    SetCon
-                    (
-                        ref span,
-                        2,
-                        x + 1 < xSize ?
-                            FindLayer(column + 1, span.y, span.h) :
-                            RC_NOT_CONNECTED
-                    );
-                    SetCon
-                    (
-                        ref span,
-                        3,
-                        z > 0 ?
-                            FindLayer(column - xSize, span.y, span.h) :
-                            RC_NOT_CONNECTED
-                    );
-                    spans[i] = span.Build();
-                }
+            for (var i = cell.index; i < cell.index + cell.count; ++i)
+            {
+                var span = RcCompactSpanBuilder.NewBuilder(ref spans[i]);
+                SetCon
+                (
+                    ref span,
+                    0,
+                    x > 0 ?
+                        FindLayer(column - 1, span.y, span.h) :
+                        RC_NOT_CONNECTED
+                );
+                SetCon
+                (
+                    ref span,
+                    1,
+                    z + 1 < zSize ?
+                        FindLayer(column + xSize, span.y, span.h) :
+                        RC_NOT_CONNECTED
+                );
+                SetCon
+                (
+                    ref span,
+                    2,
+                    x + 1 < xSize ?
+                        FindLayer(column + 1, span.y, span.h) :
+                        RC_NOT_CONNECTED
+                );
+                SetCon
+                (
+                    ref span,
+                    3,
+                    z > 0 ?
+                        FindLayer(column - xSize, span.y, span.h) :
+                        RC_NOT_CONNECTED
+                );
+                spans[i] = span.Build();
             }
         }
 
         if (maxLayerIndex >= RC_NOT_CONNECTED)
-        {
             throw new Exception($"rcBuildCompactHeightfield: Heightfield has too many layers {maxLayerIndex} (max: {RC_NOT_CONNECTED - 1})");
-        }
 
         var boundsMax = heightfield.bmax;
         boundsMax.Y += walkableHeight * heightfield.ch;
@@ -194,14 +190,10 @@ public static class RcCompacts
 
                 if (Math.Abs(other.y - bottom)                                               > walkableClimb ||
                     Math.Min(bottom + height, other.y + other.h) - Math.Max(bottom, other.y) < walkableHeight)
-                {
                     continue;
-                }
 
                 if (layer < RC_NOT_CONNECTED)
-                {
                     return layer;
-                }
 
                 maxLayerIndex = Math.Max(maxLayerIndex, layer);
             }

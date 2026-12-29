@@ -232,7 +232,7 @@ public class DtObstacleAvoidanceQuery
 
     /**
      * Calculate the collision penalty for a given velocity vector
-     * 
+     *
      * @param vcand
      * sampled velocity
      * @param dvel

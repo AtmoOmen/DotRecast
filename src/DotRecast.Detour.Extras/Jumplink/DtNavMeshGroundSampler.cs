@@ -34,9 +34,7 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
     )
     {
         if (navMeshQuery == null)
-        {
             return;
-        }
 
         var cs         = acfg.cellSize;
         var sampleStep = acfg.EdgeSampleStep;
@@ -181,9 +179,7 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
                 if (navMesh.GetPolyHeight(tile, tile.data.polys[polyIndex], pt, out var h) &&
                     h > height                                                             &&
                     h < ceiling)
-                {
                     height = h;
-                }
             }
 
             var valid = height > pt.Y;
@@ -209,12 +205,10 @@ public class DtNavMeshGroundSampler : DtAbstractGroundSampler
         var invSteps = 1f / (nsamples - 1);
 
         for (var i = 0; i < nsamples; ++i)
-        {
             seg.gsamples[i] = new()
             {
                 p = RcVec3f.Lerp(seg.p, seg.q, i * invSteps)
             };
-        }
     }
 
     public static DtNavMeshQuery CreateQuery
