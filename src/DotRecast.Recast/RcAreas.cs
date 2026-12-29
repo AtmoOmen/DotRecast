@@ -103,31 +103,7 @@ public static class RcAreas
                         continue;
                     }
 
-                    ref readonly var span       = ref compactHeightfield.spans[spanIndex];
-                    var              isInterior = true;
-
-                    for (var direction = 0; direction < 4; ++direction)
-                    {
-                        var con = GetCon(span, direction);
-
-                        if (con == RC_NOT_CONNECTED)
-                        {
-                            isInterior = false;
-                            break;
-                        }
-
-                        var nx                = x                                                 + GetDirOffsetX(direction);
-                        var nz                = z                                                 + GetDirOffsetY(direction);
-                        var neighborSpanIndex = compactHeightfield.cells[nx + (nz * xSize)].index + con;
-
-                        if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
-                        {
-                            isInterior = false;
-                            break;
-                        }
-                    }
-
-                    spanState[spanIndex] = isInterior ?
+                    spanState[spanIndex] = IsInteriorSpan(compactHeightfield, x, z, compactHeightfield.spans[spanIndex]) ?
                                                (byte)1 :
                                                (byte)0;
                 }
@@ -186,6 +162,114 @@ public static class RcAreas
         {
             ArrayPool<byte>.Shared.Return(spanState);
         }
+    }
+
+    public static void MarkNarrowAndSteepArea
+    (
+        RcContext            context,
+        RcCompactHeightfield compactHeightfield,
+        int                  sourceArea,
+        int                  targetArea,
+        int                  steepStepVoxels
+    )
+    {
+        if (compactHeightfield.spanCount == 0)
+            return;
+
+        var xSize = compactHeightfield.width;
+        var zSize = compactHeightfield.height;
+
+        using var timer = context.ScopedTimer(RcTimerLabel.RC_TIMER_ERODE_AREA);
+
+        var isInterior = ArrayPool<bool>.Shared.Rent(compactHeightfield.spanCount);
+
+        try
+        {
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref readonly var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+                {
+                    isInterior[spanIndex] = compactHeightfield.areas[spanIndex] != RC_NULL_AREA &&
+                                            IsInteriorSpan(compactHeightfield, x, z, compactHeightfield.spans[spanIndex]);
+                }
+            }
+
+            for (var z = 0; z < zSize; ++z)
+            for (var x = 0; x < xSize; ++x)
+            {
+                ref readonly var cell = ref compactHeightfield.cells[x + (z * xSize)];
+
+                for (int spanIndex = cell.index, maxSpanIndex = cell.index + cell.count; spanIndex < maxSpanIndex; ++spanIndex)
+                {
+                    if (compactHeightfield.areas[spanIndex] != sourceArea)
+                        continue;
+
+                    ref readonly var span            = ref compactHeightfield.spans[spanIndex];
+                    var              hasInteriorNbr  = false;
+                    var              hasSteepStepNbr = false;
+
+                    for (var dir = 0; dir < 4; ++dir)
+                    {
+                        var con = GetCon(span, dir);
+
+                        if (con == RC_NOT_CONNECTED)
+                            continue;
+
+                        var nx   = x                                                 + GetDirOffsetX(dir);
+                        var nz   = z                                                 + GetDirOffsetY(dir);
+                        var nIdx = compactHeightfield.cells[nx + (nz * xSize)].index + con;
+
+                        if (compactHeightfield.areas[nIdx] == RC_NULL_AREA)
+                            continue;
+
+                        if (isInterior[nIdx])
+                            hasInteriorNbr = true;
+
+                        if (Math.Abs(compactHeightfield.spans[nIdx].y - span.y) > steepStepVoxels)
+                            hasSteepStepNbr = true;
+                    }
+
+                    if (hasSteepStepNbr ||
+                        (!isInterior[spanIndex] && !hasInteriorNbr))
+                        compactHeightfield.areas[spanIndex] = targetArea;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isInterior);
+        }
+    }
+
+    private static bool IsInteriorSpan
+    (
+        RcCompactHeightfield compactHeightfield,
+        int                  x,
+        int                  z,
+        in RcCompactSpan     span
+    )
+    {
+        var xSize = compactHeightfield.width;
+
+        for (var direction = 0; direction < 4; ++direction)
+        {
+            var con = GetCon(span, direction);
+
+            if (con == RC_NOT_CONNECTED)
+                return false;
+
+            var nx                = x                                                 + GetDirOffsetX(direction);
+            var nz                = z                                                 + GetDirOffsetY(direction);
+            var neighborSpanIndex = compactHeightfield.cells[nx + (nz * xSize)].index + con;
+
+            if (compactHeightfield.areas[neighborSpanIndex] == RC_NULL_AREA)
+                return false;
+        }
+
+        return true;
     }
 
     private static void ComputeBoundaryDistance
